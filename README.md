@@ -8,6 +8,17 @@ Rather than prescribing how the wind is to be heard or represented, netChimes pr
 
 This repository documents the next generation of netChimes. The version 2.0 protocol is currently a working design specification, not a statement that the existing network already implements these features.
 
+## Repository layout
+
+| Directory | Purpose |
+|---|---|
+| [`clients/`](clients/) | ncClient implementations and examples for consuming the public event stream. |
+| [`gateways/`](gateways/) | LoRa receiver and authenticated gateway publishing implementations. |
+| [`servers/`](servers/) | Server implementations, registry, public subscriptions and administrative tooling. |
+| [`docs/`](docs/) | Shared protocol specifications and design documentation. |
+
+The implementation directories are initially scaffolding. The existing network and the proposed v2 architecture remain distinct.
+
 ## System architecture
 
 ```text
