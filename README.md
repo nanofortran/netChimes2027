@@ -1,28 +1,151 @@
 # netChimes2027
-A new take on an old idea, netChimes for a newer generation.
 
-# Overview
-netChimes is a globally-distributed sensor array network actuated by the ambient motion of the wind. Sensor data is delivered to the network in realtime to direct/drive ambient or otherwise generative processes. The project is composed of 4 parts:
+*A new take on an old idea: netChimes for a newer generation.*
 
-1. Local wind chime sensors,
-2. Wind chime nodes/gateways,
-3. The netChimes server(s), and
-4. An installation, application, object, or other project that is directed by real-time data traversing the system.
+[netChimes](https://netchimes.org) is a globally distributed, wind-actuated musical instrument and environmental sensing network. It makes the ambient motion of the wind available as a stream of real-time data that can animate sound, imagery, objects, installations and other generative processes.
 
-# The wind chime sensor
-The wind chime sensor is a standalone, solar-powered sensor supporting a hanging sail which catches the wind. The sail is attached to the sensor body by 3d printable neck and collar which is attached to a water proof/resitant enclosure. The enclosure houses the following components:
-  1. RAKwireless 4631 development board containing the RAk463 module with LoRa and Bluetooth
-  2. The RAKwireless 19003 base which provides USB serial programming, solar charging/powering circuitry, battery connectivity, and basic GPIO to the microcontroller. 
+Rather than prescribing how the wind is to be heard or represented, netChimes provides a common infrastructure through which artists and other participants can form their own instruments, ensembles and relationships with the environment.
 
-     Note: The 4631 and 19003 are often sold together as a Meshtastic starter kit packaged with other accessories such as antennas [as seen here.](https://www.amazon.com/RAKwireless-WisBlock-Meshtastic-Starter-RAK19003/dp/B0DFMMTQZM/ref=sr_1_2?crid=31QK5KZ9U5E8A&dib=eyJ2IjoiMSJ9.vAQkfnF6Tfq_hOLJDW4BbYI0Te-jCuKKoGat-sFLnPBv-GmmQXdSll5smpB_6gkI_F9hij-ynLdGmS2FMHj2oyclOg4oj1n0oIC4Wx1GxhcfR643q2OzCs1hOpIXumd52nomlLHhqXyh6CQC7HoDkTNonm3SARh4E4of8ti54OJvEKqb3B-BIwEvLXplr-2YhaEe141CTaggsTsRQNomuHwauZZMcDeVc6T_pByAvqw.5ORZzQFi6U8hpOcH2ym5YyyLy1nCqXwO4j7NINcepdA&dib_tag=se&keywords=rak%2Bwireless%2Bwisblock&qid=1789422313&sprefix=rak%2Bwireless%2Bwisblock%2Caps%2C177&sr=8-2&th=1)
-     
-AS sensor to gateway communication is via LoRa (LOw power RAdio) utilizing the ISM (Industrial, Scientific, and Medical) frequencies. Frequencies vary from region to region (North American, Europe, Asia, etc.) and it is up to the participant to work within the frequencies allowed to them and secure the right modules for their region.
+This repository documents the next generation of netChimes. The version 2.0 protocol is currently a working design specification, not a statement that the existing network already implements these features.
 
-  3. An AHT20 temperature and humidity sensor with I2C, available [here](https://www.adafruit.com/product/4566) and elsewhere.
-  4. A VEML7700 Lux Sensor with I2C, available [here](https://www.adafruit.com/product/4162) and elsewhere.
-  5. A MCP23008 digital I/0 expander, available [here](https://www.adafruit.com/product/593) and elsewhere.
-  6. 6  hall effect sensors (non-latching/omnipolar). There are may variations out there, but they must be non-latching and only activated (pulled to ground) when a magnet passes over them. These [AH1815s](https://www.sparkfun.com/hall-effect-sensor-ah1815-non-latching.html) should do the trick.
-  7. A protoboard to connect all the components together. I am open to having someone sketch up a Gerber file so we can print our own, but as we are still in development we might hold off. Something like [this](https://www.adafruit.com/product/1609).
-  8. External LoRa antenna like [this](https://www.digikey.com/en/product-highlight/m/molex/lora-external-antennas). Though a [spring antenna](https://www.adafruit.com/product/4269) housed inside the enclosure may work if the distance to the gateway is  not too far away (actually, I have no idea). Do get the antenna cut for your working frequency, however, otherwise you will burn out the board/radio.
-  9. To equalize temperature and pressure I installed one of these [breather vents](https://www.amazon.com/dp/B0GCVF2CM8?ref=ppx_yo2ov_dt_b_fed_asin_title&th=1).
-  10. And find an enclosure that is roughly 4x4 inches (100 x 100 mm), preferably with a clear top so the lux sensor can make a reading. Though I might go with an all black box with a DIY window of clear PLA as a black box will warm in the sun and melt snow and ice in the winter months. I just don't know yet.
+## System architecture
+
+```text
+Solar-powered wind chime sensors
+              │ LoRa
+              ▼
+       Local gateways
+              │ Authenticated WSS
+              ▼
+        netChimes server
+              │ Public WSS
+              ├── Web clients
+              ├── Pure Data clients
+              └── Installations and other creative applications
+```
+
+The system consists of four principal components:
+
+| Component | Function |
+|---|---|
+| Wind chime sensor | Translates wind movement into discrete events alongside environmental measurements. |
+| Gateway | Receives LoRa transmissions from nearby sensors and relays them to the internet. |
+| Server | Authenticates gateways, identifies sensors, normalizes messages, tracks network status and distributes live data. |
+| ncClient | Discovers sensors, subscribes to selected events and uses the data in a locally defined creative process. |
+
+## Wind chime sensors
+
+Each sensor is a standalone, solar-powered device. A hanging sail catches the wind and moves relative to the sensor body. Magnets and six Hall-effect sensors translate this motion into discrete switch events. A 3D-printable neck and collar connect the sail assembly to a weather-resistant enclosure housing the electronics.
+
+In addition to the triggered switch, each wind event carries temperature, relative humidity, illuminance and approximate battery voltage.
+
+### Reference hardware
+
+The following is the existing prototype component selection. It is a starting point for development, not a finalized bill of materials or a requirement for every future sensor.
+
+| Component | Purpose |
+|---|---|
+| RAKwireless RAK4631 WisBlock Core | nRF52840 microcontroller with LoRa and Bluetooth |
+| RAKwireless RAK19003 base board | Programming, battery connectivity, solar charging and GPIO |
+| [AHT20](https://www.adafruit.com/product/4566) | I²C temperature and humidity sensor |
+| [VEML7700](https://www.adafruit.com/product/4162) | I²C illuminance sensor |
+| [MCP23008](https://www.adafruit.com/product/593) | I²C digital I/O expander for the switch inputs |
+| Six non-latching, omnipolar Hall-effect sensors (e.g. AH1815) | Detect movement of the sail's magnet; momentary active-low operation |
+| Solar panel and rechargeable battery | Standalone power |
+| Frequency-matched LoRa antenna | Radio communication with the gateway |
+| [Protoboard](https://www.adafruit.com/product/1609) | Prototype electrical interconnection |
+| 3D-printable neck and collar | Mechanical connection between sail and enclosure |
+| Weather-resistant enclosure (approximately 100 × 100 mm) | Protects the electronics; incorporates a light-transparent window and a breather vent |
+
+The board/core, antenna and LoRa configuration must suit the deployment region and its applicable radio regulations. Antenna selection, enclosure material, illuminance window, venting, winter operation and a future custom PCB remain areas for prototype development.
+
+## Gateway
+
+A local gateway receives packets from any number of sensors within radio range. The current hardware approach uses a Raspberry Pi or Orange Pi, a receive-only LoRa radio, and Node.js with the `rfm9x` and `ws` packages.
+
+The gateway does not define sensor identity or collection membership. Its role is to relay incoming packets to the server, with optional radio diagnostics. Under the proposed v2 protocol, each gateway has a unique ID and persistent authentication key, while public clients can listen without publishing credentials.
+
+## Events and data
+
+The revised protocol distinguishes three kinds of events:
+
+| Event | Meaning |
+|---|---|
+| **Wind** | A wind-actuated switch event, accompanied by environmental measurements. |
+| **Heartbeat** | An environmental status message sent after 30 minutes without a wind event, and every 30 minutes during continuing inactivity. |
+| **Serendipity** | A gateway-generated impulse arising from an undecodable radio reception, rather than a particular physical sensor. |
+
+Heartbeats allow quiet sensors to remain observable without introducing artificial wind events. Serendipity retains the possibility that otherwise extraneous radio activity becomes compositional material.
+
+### Compact transmission examples
+
+The proposed v2 formats use brief JSON messages to reduce the amount of data sent over LoRa and relayed by the gateway. These examples use a fictitious hardware identifier and illustrative measurements.
+
+Wind (sensor):
+
+```json
+{"w":["0123456789abcdef",2,3,9.2,79,97.22,0]}
+```
+
+Heartbeat (sensor):
+
+```json
+{"h":["0123456789abcdef",2,9.2,79,97.22,0]}
+```
+
+Serendipity (gateway):
+
+```json
+{"s":1}
+```
+
+Wind and heartbeat arrays contain the hardware ID, packet format version, and environmental readings; wind additionally includes the triggered switch (1–6). The server converts incoming packets into a consistent public event format with a canonical sensor ID and receipt timestamp. The complete field definitions, units, validation and legacy compatibility rules are in the [protocol specification](docs/netChimes-Protocol-v2.0-Draft-0.3.md).
+
+## Physical network and compositional network
+
+A central principle of netChimes2027 is that **the physical topology of the network is independent of its compositional topology.**
+
+- **Sensors** have persistent identities derived from their hardware. Relocating or reflashing a sensor does not change its identity.
+- **Collections** are server-managed organizational associations: for example, an installation, a city, a region or a chimekeeper's instruments. A sensor may belong to multiple collections.
+- **Ensembles** are creative configurations assembled locally by a listener. An ensemble can incorporate sensors from different places and collections, in any order, with mappings specific to that work.
+
+Collections help participants discover the network; they are not fixed subscription groups. Listeners subscribe to individual sensor identities (or all sensors) and choose which event types to receive. Changing a collection does not silently change a locally saved ensemble.
+
+## Server and clients
+
+The proposed v2 server provides:
+
+- Secure WebSocket transport and authenticated gateway publishing.
+- Public discovery and subscription without a listener account.
+- A versioned network manifest, including sensors and collections.
+- Normalization of supported legacy and current sensor packet formats.
+- SQLite-based identity, metadata and status records.
+- A private rolling history of the most recent 100 wind events and heartbeats combined per sensor.
+- Administrative controls for gateway enrollment, revocation, collections and diagnostics.
+
+The public event stream is intended for use by web applications, Pure Data, Max/MSP, openFrameworks, Python and other environments. A client determines how the data is mapped to its own instruments and processes; the server does not prescribe musical or visual mappings.
+
+Creative uses might include distributed wind instruments, environmentally actuated granular synthesis, generative audiovisual systems, networked installations and live performance.
+
+## Development status and roadmap
+
+Version 2.0 is under design and development. The initial implementation sequence is:
+
+1. Validate hardware identities, compact packets and low-power heartbeat behavior.
+2. Develop authenticated gateway publishing and serendipity handling.
+3. Implement the server registry, firmware compatibility and rolling histories.
+4. Implement public discovery, collections and sensor/event subscriptions.
+5. Develop the administrative interface and public web and Pure Data clients.
+6. Test mixed sensor firmware, radio conditions, reconnection and real deployments.
+
+The existing netChimes network and the proposed 2027 architecture should not be conflated. Implementation details, compatibility, power performance and operational behavior still require testing.
+
+## Documentation
+
+- [netChimes Protocol v2.0 — Draft 0.3](docs/netChimes-Protocol-v2.0-Draft-0.3.md): full working specification, wire formats, authentication, data model, client behavior, migration and acceptance tests.
+- [Original netChimes repository](https://github.com/nanofortran/netChimes): earlier development.
+- [Pure Data tools](https://github.com/nanofortran/Pure_Data): related reusable externals and instruments; the generic WebSocket external is a foundation for, not yet a completed implementation of, the proposed v2 ncClient.
+
+## Project website
+
+[netchimes.org](https://netchimes.org)
