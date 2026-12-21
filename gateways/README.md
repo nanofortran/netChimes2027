@@ -9,5 +9,5 @@ Do not commit real gateway keys, credentials or deployment-specific private conf
 ## Implementations
 
 - [`legacy/`](legacy/) — sanitized original Node.js LoRa-to-WebSocket gateway source.
-- New v2 implementation: pending.
+- [`v2/`](v2/) — gateway v0.1.0 implementing Draft 0.3 publishing, local provisioning, bounded reconnect and receive handling; simulated tests pass, hardware and live integration pending.
 

@@ -143,10 +143,12 @@ Creative uses might include distributed wind instruments, environmentally actuat
 
 ## Development status and roadmap
 
-Version 2.0 is under design and development. The initial implementation sequence is:
+Version 2.0 is under design and development. The [v2 gateway v0.1.0](gateways/v2/) implements authenticated publishing, persistent local provisioning, compact/legacy forwarding, serendipity, and reconnect handling. Its dependency-free simulations pass; real radio, TLS and server integration remain untested. The remote enrollment API is still to be defined.
+
+The initial implementation sequence is:
 
 1. Validate hardware identities, compact packets and low-power heartbeat behavior.
-2. Develop authenticated gateway publishing and serendipity handling.
+2. Bench-test the implemented v2 gateway and develop remote enrollment.
 3. Implement the server registry, firmware compatibility and rolling histories.
 4. Implement public discovery, collections and sensor/event subscriptions.
 5. Develop the administrative interface and public web and Pure Data clients.

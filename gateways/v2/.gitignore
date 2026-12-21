@@ -1,0 +1,9 @@
+node_modules/
+gateway.local.json
+gateway.local.*.json
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.log
