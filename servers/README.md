@@ -8,4 +8,8 @@ The [protocol v2.0 draft](../docs/netChimes-Protocol-v2.0-Draft-0.3.md) defines 
 
 Do not commit real server credentials, keys, production databases or private deployment configuration. Include sanitized examples instead.
 
-Status: implementation pending.
+## Implementations
+
+- [`legacy/`](legacy/) — sanitized archival copy of the original Spark/Particle-era server.
+- The v2 server implementation remains pending.
+

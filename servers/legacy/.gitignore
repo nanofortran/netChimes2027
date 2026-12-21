@@ -1,0 +1,8 @@
+# Local secrets and generated device list
+.env
+.env.*
+devices.json
+*.pem
+*.key
+*.p12
+node_modules/
