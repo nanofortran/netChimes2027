@@ -6,4 +6,8 @@ This directory is intended for firmware, board configuration, sensor drivers, Ha
 
 The proposed v2 message formats and behavior are defined in the [protocol draft](../docs/netChimes-Protocol-v2.0-Draft-0.3.md). Electrical designs belong in [hardware](../hardware/); mechanical designs belong in [fabrication](../fabrication/).
 
-Status: implementation import pending.
+## Implementations
+
+- [`legacy/`](legacy/) — sanitized Particle Photon-era firmware and historical draft.
+- Current LoRa sensor implementation: source import pending.
+

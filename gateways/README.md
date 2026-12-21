@@ -6,4 +6,8 @@ The proposed v2 gateway identity, authentication, packet forwarding, reconnectio
 
 Do not commit real gateway keys, credentials or deployment-specific private configuration. Include sanitized examples instead.
 
-Status: implementation pending.
+## Implementations
+
+- [`legacy/`](legacy/) — recovered design notes; original gateway source import pending.
+- New v2 implementation: pending.
+

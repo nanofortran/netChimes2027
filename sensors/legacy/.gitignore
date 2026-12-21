@@ -1,0 +1,11 @@
+# Local provisioning and firmware build outputs
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.bin
+*.hex
+*.elf
+local_config.h
+build/
