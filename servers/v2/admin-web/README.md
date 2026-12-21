@@ -9,6 +9,11 @@ lock but live broadcasts do not wait for observation persistence.
 
 ## First setup (Linux, Node 24+, service account)
 
+For a systemd installation, run the [server installer](../README.md) instead:
+it prompts for a password during first install and preserves existing
+credentials on updates. See [operator help](../HELP.md) for service commands.
+The instructions below are for manual development setup only.
+
 Run from `servers/v2`. Use the same absolute database path and service-user
 ownership as the WSS service. Keep all private files outside the checkout.
 

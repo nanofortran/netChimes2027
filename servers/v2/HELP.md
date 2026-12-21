@@ -1,0 +1,148 @@
+# netChimes v2 — server operator help
+
+**Experimental software.** This is a bench-test guide, not a validated
+production deployment procedure. The v2 services are separate from the
+legacy server. Do not expose them publicly or replace the working legacy
+service until testing is complete. All example addresses and file paths
+must be adapted to your environment. No actual credentials are included.
+
+## Install or update
+
+Requirements: Linux with systemd, system-wide Node.js 24+ with node:sqlite,
+npm, Git, OpenSSL, stty, a normal sudo-capable login account and a private
+interactive terminal for first-time password setup.
+
+From the repository root:
+
+```sh
+cd servers/v2
+bash install.sh --check
+sudo bash install.sh
+```
+
+On first installation, enter and confirm your administrator password (at least
+15 characters). Neither input is echoed or passed to the shell. To generate
+a random password instead, run `sudo bash install.sh --generate-password`
+and save the one-time output securely. The installer stores a salted scrypt
+hash only. Existing valid credentials are preserved without prompting;
+an unsafe or invalid default auth file aborts the install. A customized
+authentication path in admin.env is left to the operator.
+
+The installer does not issue TLS certificates, open the firewall, start
+services, or migrate legacy data. Before starting, configure trusted TLS
+files and listener addresses using the [server README](README.md)
+(in the source checkout: servers/v2/README.md).
+
+Upgrade: pull the latest repository, run `sudo bash install.sh` from
+servers/v2, then restart both v2 services in a maintenance window. Back up
+private state beforehand. A failed dependency installation or automated
+test prevents selection of a new code release.
+
+## Service commands
+
+| Task | Command |
+| --- | --- |
+| Start WSS router | `sudo systemctl start netchimes-server-v2` |
+| Start private admin | `sudo systemctl start netchimes-admin-v2` |
+| Check status | `sudo systemctl status netchimes-server-v2 netchimes-admin-v2` |
+| Live WSS logs | `sudo journalctl -u netchimes-server-v2 -f` |
+| Live admin logs | `sudo journalctl -u netchimes-admin-v2 -f` |
+| Recent logs | `sudo journalctl -u netchimes-server-v2 -n 100 --no-pager` |
+| Restart after update | `sudo systemctl restart netchimes-server-v2 netchimes-admin-v2` |
+| Enable at boot (after bench testing) | `sudo systemctl enable netchimes-server-v2 netchimes-admin-v2` |
+| Stop and disable v2 | `sudo systemctl disable --now netchimes-admin-v2 netchimes-server-v2` |
+
+Both services run as the non-root netchimes-server-v2 account and share
+SQLite. They restart on failure. Stopping the admin interface does not stop
+the musical WebSocket server, but does temporarily stop remote enrollment
+if the optional enrollment listener is enabled.
+
+## Configuration and private files
+
+- /etc/netchimes-server-v2/server.env — WSS host, port, TLS settings.
+- /etc/netchimes-server-v2/admin.env — HTTPS origin, host, port, TLS,
+  authentication path and optional enrollment listener.
+- /var/lib/netchimes-server-v2/data/netchimes.sqlite — persistent registry
+  and best-effort retained history.
+- /var/lib/netchimes-server-v2/auth/admin-auth.json — salted password hash.
+- /var/lib/netchimes-server-v2/tls/ — operator-supplied certificate chains
+  and private keys.
+- /opt/netchimes-server-v2/current — selected application release.
+
+Use sudoedit for environment files, not the Git checkout. TLS keys must be
+regular files owned by the service account with mode 0600. The database and
+its directory must be private and service-owned. Do not copy private files
+into Git, post their contents in chat, or pass passwords as arguments.
+
+Defaults: WSS 127.0.0.1:7778, admin HTTPS 127.0.0.1:8443, optional enrollment
+listener disabled (example port 8444). A remote Pi needs a reachable staging
+WSS address and a matching trusted TLS certificate. Keep admin loopback or
+private and use a matching HTTPS origin; do not bypass TLS validation.
+
+## Reset a forgotten administrator password
+
+From a private terminal on the server, with sudo access:
+
+```sh
+sudo systemctl stop netchimes-admin-v2
+sudo -u netchimes-server-v2 /usr/bin/env node \
+  /opt/netchimes-server-v2/current/admin-web/setup.mjs \
+  --file /var/lib/netchimes-server-v2/auth/admin-auth.json --reset
+sudo systemctl start netchimes-admin-v2
+```
+
+If admin.env uses a different authentication file, use that exact private
+path instead. Enter and confirm a new password; no old password is required.
+If entry or confirmation fails, retry or resume the service with the
+previous credentials. Reset replaces the existing valid hash atomically,
+not the SQLite database, gateway credentials, sensors, or collections.
+Restarting admin invalidates existing admin sessions. If the hash file
+is missing or invalid, investigate rather than deleting private state.
+
+## Gateway enrollment
+
+The native sensors do not enroll or authenticate with individual gateways.
+Each Pi creates and retains its own persistent gateway UUID and private key.
+The server authenticates the gateway. For a bench test, register its UUID
+and key digest in the admin Gateways → Manual registration form.
+
+Alternatively, enable the separate HTTPS enrollment listener (see server
+README), create a single-use invitation in the admin interface, and use
+the gateway's enrollment utility with that invitation. Transfer the token
+privately and never paste it into logs or commit it to Git.
+
+Local server CLI, listing registered gateways:
+
+```sh
+sudo -u netchimes-server-v2 env \
+  NETCHIMES_DB=/var/lib/netchimes-server-v2/data/netchimes.sqlite \
+  /usr/bin/env node /opt/netchimes-server-v2/current/admin.mjs gateway-list
+```
+
+Use `--help` instead of `gateway-list` for additional commands. For a manual
+registration use `gateway-register --file - --name "Test Pi"` and provide
+the gateway UUID/digest JSON record on stdin; never provide the bearer key.
+
+## First bench test and troubleshooting
+
+1. Verify node and npm versions, then run the installer/preflight.
+2. Confirm the WSS and admin ports are unused before starting v2. Check
+   configuration, TLS trust and service status; retain the legacy endpoint.
+3. Sign in to the private HTTPS admin interface. Register the test gateway.
+4. Start the Pi gateway using the staged WSS URL, check gateway and server
+   logs, and confirm a wind event and heartbeat are received by a listener.
+5. Verify gateway diagnostics and sensor metadata. Confirm that live delivery
+   does not await database writes; persisted history may lag.
+6. Test disconnection/reconnection, restart and reboot behavior; verify the
+   same gateway identity and database survive.
+7. If a service fails to start, read its journal, verify the configured file
+   paths and ownership, check listener port collisions and TLS hostname
+   match. Do not run services as root or disable TLS. If moving back to the
+   legacy service, stop both v2 units without deleting the state.
+
+Back up SQLite consistently (use a SQLite backup or stop both services
+before taking a file backup); preserve the private TLS/auth and environment
+files separately. A code rollback does not reverse a database migration.
+
+No live deployment, hardware integration, sustained load or end-to-end
+latency testing has yet established production readiness.

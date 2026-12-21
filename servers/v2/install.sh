@@ -8,6 +8,7 @@ ACCOUNT=netchimes-server-v2
 APP=/opt/netchimes-server-v2
 STATE=/var/lib/netchimes-server-v2
 ETC=/etc/netchimes-server-v2
+AUTH="$STATE/auth/admin-auth.json"
 UNIT_DIR=/etc/systemd/system
 SOURCE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 die(){ printf 'netChimes server installer: %s\n' "$*" >&2; exit 1; }
@@ -15,21 +16,25 @@ usage(){
     cat <<'HELP'
 netChimes v2 server installer (experimental)
     bash install.sh --check  # preflight, no changes
-    sudo bash install.sh     # install or update
+    sudo bash install.sh     # install or update; choose password on first install
+    sudo bash install.sh --generate-password  # random password on first install
 Installs the event server and administrative HTTPS services.
-Does not create TLS credentials, generate admin passwords, start/enable
-services, alter firewalls, or migrate legacy data. See the README.
+Prompts for a private admin password on first install; existing credentials
+are preserved. Does not create TLS credentials, start/enable services,
+alter firewalls, or migrate legacy data. See the README.
 HELP
 }
 check=0
+password_mode=--choose
 case "${1:-}" in
     --help|-h) [[ $# == 1 ]] || die 'Unexpected arguments.'; usage; exit 0 ;;
     --check) [[ $# == 1 ]] || die 'Unexpected arguments.'; check=1 ;;
+    --generate-password) [[ $# == 1 ]] || die 'Unexpected arguments.'; password_mode=--generate ;;
     '') [[ $# == 0 ]] || die 'Unexpected arguments.' ;;
     *) die 'Unknown option; use --help.' ;;
 esac
 [[ "$(uname -s)" == Linux ]] || die 'Linux is required.'
-for cmd in node npm openssl systemctl runuser getent useradd install flock; do
+for cmd in node npm openssl systemctl runuser getent useradd install flock stty; do
     command -v "$cmd" >/dev/null || die "Missing system-wide dependency: $cmd"
 done
 node -e 'if(Number(process.versions.node.split(".")[0])<24)process.exit(1); require("node:sqlite")' >/dev/null 2>&1 ||
@@ -38,7 +43,7 @@ openssl version >/dev/null || die 'OpenSSL is required for integration tests.'
 [[ -d /run/systemd/system ]] || die 'This host is not running systemd.'
 # Fixed paths only: never copy secrets, live databases, or local environment files.
 files=(
-    package.json server.mjs admin.mjs hub.mjs network.mjs persistence.mjs
+    HELP.md README.md package.json server.mjs admin.mjs hub.mjs network.mjs persistence.mjs
     persistence-worker.mjs protocol.mjs schema.sql store.mjs
     admin-web/admin-store.mjs admin-web/auth.mjs admin-web/http.mjs
     admin-web/main.mjs admin-web/setup.mjs
@@ -117,6 +122,47 @@ for name in server admin; do
         install -o root -g root -m 0600 "$SOURCE/$name.env.example" "$dest"
     fi
 done
+# Respect a customized admin auth location: never source or interpret an
+# operator's systemd environment file as shell code. Only the exact default
+# single assignment is managed automatically.
+default_auth_path(){
+    [[ "$(grep -Ec '^[[:space:]]*NETCHIMES_ADMIN_AUTH[[:space:]]*=' "$ETC/admin.env" || true)" == 1 ]] &&
+        grep -Fxq "NETCHIMES_ADMIN_AUTH=$AUTH" "$ETC/admin.env"
+}
+need_password_terminal(){
+    if [[ ! -t 0 || ! -t 1 || ! -t 2 ]]; then
+        die 'Initial admin password setup requires a private interactive terminal. Re-run sudo bash install.sh from a terminal.'
+    fi
+}
+# Fail before building on a noninteractive first install.
+if default_auth_path && [[ ! -e "$AUTH" && ! -L "$AUTH" ]]; then
+    need_password_terminal
+fi
+configure_admin_password(){
+    if ! default_auth_path; then
+        printf 'Custom admin authentication path detected; leaving it unchanged. Verify its configuration before starting the admin service.\n'
+        return
+    fi
+    if [[ -e "$AUTH" || -L "$AUTH" ]]; then
+        # Read/validate only, under the same UID used by the admin service.
+        # Never echo the password hash or overwrite an invalid file.
+        runuser -u "$ACCOUNT" -- node --input-type=module -e '
+            const {loadAuth}=await import(process.argv[1]);
+            loadAuth(process.argv[2]);
+        ' -- "$stage/admin-web/auth.mjs" "$AUTH" >/dev/null 2>&1 ||
+            die 'Existing admin authentication file is invalid or unsafe. Recover it explicitly; it has not been overwritten.'
+        printf 'Existing administrator credentials verified and preserved.\n'
+        return
+    fi
+    need_password_terminal
+    printf '\nFirst-time administrator password setup. Use a unique password of at least 15 characters.\n'
+    # All interaction occurs inside setup.mjs as the service user. The
+    # password is never an installer argument, environment variable or file.
+    # No command substitution or redirection: generated output is shown
+    # once, and chosen passwords are not echoed.
+    runuser -u "$ACCOUNT" -- node "$stage/admin-web/setup.mjs" --file "$AUTH" "$password_mode" ||
+        die 'Administrator setup did not complete. Re-run the installer to try again.'
+}
 stage="$(mktemp -d "$APP/releases/release.XXXXXXXX")"
 published=0
 cleanup(){
@@ -148,6 +194,8 @@ rm -rf -- "$stage/.npm-cache"
 chown -hR root:root "$stage"
 chmod -R go-w "$stage"
 chmod 0755 "$stage"
+# Complete initial authentication before selecting the new release.
+configure_admin_password
 for unit in "${units[@]}"; do
     install -o root -g root -m 0644 "$SOURCE/$unit" "$UNIT_DIR/$unit"
 done
@@ -157,4 +205,5 @@ mv -Tf -- "$APP/.current.$$" "$APP/current"
 published=1
 printf '\nnetChimes v2 services installed, but not started or enabled.\n'
 printf 'Release: %s\nConfiguration: %s/{server,admin}.env\nPrivate state: %s\n' "$stage" "$ETC" "$STATE"
-printf 'Next: supply trusted TLS certificate/key files; run admin setup once; review bindings and start each service explicitly. See README.\n'
+printf 'Next: supply trusted TLS certificate/key files; review bindings and start each service explicitly.\n'
+printf 'Operator help: %s/current/HELP.md\n' "$APP"

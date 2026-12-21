@@ -45,8 +45,13 @@ is not exposed by this implementation.
 The installer targets a systemd-based Linux server (for example Ubuntu).
 It is not yet production- or field-tested. Use a staged host or alternate
 port, retain the legacy service, and do not migrate existing data automatically.
-The installer never starts services, opens firewall ports or generates
-credentials. It also never overwrites existing private state or configuration.
+The installer prompts for administrator password setup on the first install.
+It never starts services, opens firewall ports, issues TLS certificates or
+migrates legacy data. It never overwrites existing private state or configuration.
+
+See [server operator help](HELP.md) for a quick reference to service commands,
+password recovery, enrollment and bench testing. The installer also copies
+this help file to `/opt/netchimes-server-v2/current/HELP.md`.
 
 ### 1. Prepare and install
 
@@ -72,6 +77,18 @@ with ws and OpenSSL installed. A failed build or test prevents release
 activation. It installs versioned, root-owned application files under
 `/opt/netchimes-server-v2/releases/`, selects a release through a
 `current` symlink, and retains older releases.
+
+On first install, enter and confirm your own unique administrator password
+(at least 15 characters; spaces are allowed). The interactive terminal hides
+both entries. To generate a random password instead, use
+`sudo bash install.sh --generate-password` and save its one-time output
+privately. Only the salted scrypt hash is stored. The installer requires a
+private terminal for first-time setup, validates and preserves an existing
+default auth file without prompting, and refuses to overwrite an invalid
+one. Customized authentication paths are left unchanged for the operator to
+manage. An interrupted initial setup can be retried by rerunning the installer.
+No plaintext password is accepted through arguments, environment variables,
+or piped input.
 
 | Installed component | Path |
 | --- | --- |
@@ -143,22 +160,9 @@ appropriate private staging bind address and port, and install a suitable
 certificate and private key at the configured paths. Enrollment and WSS
 are distinct endpoints. Manual gateway registration can be used instead.
 
-Set the administrator password **once**, from a private interactive terminal.
-To choose your own password:
-
-```sh
-sudo -u netchimes-server-v2 /usr/bin/env node \
-  /opt/netchimes-server-v2/current/admin-web/setup.mjs \
-  --file /var/lib/netchimes-server-v2/auth/admin-auth.json --choose
-```
-
-Enter and confirm a unique password of at least 15 characters (spaces
-are allowed). The terminal hides both entries. The setup tool accepts
-neither password arguments nor piped password input. To generate a
-random password instead, use `--generate` (also the default when no
-mode is selected); save the one-time output in a password manager.
-Only a salted scrypt hash is stored, in a private service-owned directory.
-Initial setup never overwrites an existing authentication file.
+The default admin password was configured during installation. No separate
+password setup command is needed for the systemd install. For manual
+(non-systemd) setup, see the [admin web README](admin-web/README.md).
 
 ### Reset an existing administrator password
 
