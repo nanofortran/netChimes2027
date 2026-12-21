@@ -1,10 +1,10 @@
-# netChimes server v2 — v0.1.0
+# netChimes server v2 — v0.2.0
 
-Reference implementation of [netChimes Protocol v2.0 Draft 0.3](../../docs/netChimes-Protocol-v2.0-Draft-0.3.md)
+Reference implementation of [netChimes Protocol v2.0 Draft 0.4](../../docs/netChimes-Protocol-v2.0-Draft-0.4.md)
 and companion to [gateway v2](../../gateways/v2/). The legacy server
 remains in [servers/legacy](../legacy/).
 
-**Status:** first staged implementation; SQLite and simulated transport
+**Status:** staged near-real-time implementation; SQLite, worker-thread and simulated transport
 tests pass. Real TLS/WebSocket integration is included as a test but was
 not executed in the development environment because ws was unavailable.
 No live netChimes service has been modified or deployed. Do not expose the
@@ -17,13 +17,11 @@ LoRa sensors -> authenticated gateways -> WSS / netchimes.v2
                                                |
                                       ingress validation
                                                |
-                                     SQLite transaction
-                                               |
-                                   normalized public events
-                                               |
-                         independent sensor/channel subscriptions
-                                               |
-                                   web, Pd and other clients
+                              normalized public events ------> bounded memory queue
+                                               |                      |
+                         independent sensor/channel subscriptions    background worker
+                                               |                      |
+                                   web, Pd and other clients        SQLite batch
 ```
 
 One WSS endpoint, two distinct roles:
@@ -264,13 +262,48 @@ All timestamps are server receipt time. No gateway identity, radio metrics
 or credential data is included. Distinct receptions of equal payloads
 remain distinct; there is no unsafe deduplication heuristic.
 
-## Persistence and diagnostics
+## Near-real-time priority and persistence
 
-Accepted sensor data is normalized, identity-resolved, recorded, and pruned
-to the **latest 100 combined wind + heartbeat readings per sensor** in
-one SQLite transaction. Public routing occurs only after commit. Separate
-gateway serendipity and rejected-packet histories each retain 100 entries
-per gateway; lifetime serendipity counters are maintained separately.
+The live stream takes precedence over history. Every event is authenticated,
+validated, and identity-resolved, then broadcast to matching subscribers
+**without waiting for a SQLite write**. The main routing thread uses a
+read-only WAL connection for authorization, legacy mappings and discovery;
+the writer runs in a separate worker thread. Database reads are still
+synchronous and can fail, so this is not a hard-real-time guarantee.
+Authorization failures are fail-closed, never converted into live events.
+
+The event, original received JSON and receipt timestamp enter a bounded
+in-memory queue after broadcast. The worker groups up to 128 records
+(512 KiB estimated) per transaction, normally dispatched every 250 ms.
+It writes observations, connection/pong updates and private rejection
+records, and prunes each history to the latest 100 **persisted** readings
+or diagnostics. It preserves the acceptance-time identity and firmware
+metadata even if a gateway is revoked before its previously accepted
+reading is written. New traffic from revoked sessions is still rejected.
+
+New native IDs can be broadcast to wildcard listeners immediately;
+their public manifest registration becomes visible after successful
+background persistence and the next manifest sweep (normally within
+two seconds). Explicit subscriptions still require a registered ID.
+If registry limits or storage faults prevent registration, wildcard
+listeners can still receive otherwise valid native events.
+
+The queue holds at most 4,096 items / 8 MiB estimated, including one
+in-flight batch. On overflow, oldest queued items are dropped to
+prioritize recent history; live events are unaffected. A record or
+batch can also be lost on a storage fault or process crash. The writer
+does not replay uncertain commits. It automatically restarts after
+an interruption; live routing continues as long as authorization and
+identity reads remain available. The server reports pending, dropped
+and failed records and observation-only loss counters every 60 seconds.
+Graceful shutdown allows up to five seconds to drain the queue before
+discarding remaining work (worker termination can take longer).
+No history is guaranteed to be complete; stored counts reflect
+persisted observations, not necessarily every broadcast event.
+
+Separate gateway serendipity and rejected-packet histories each retain
+100 entries per gateway; persisted lifetime serendipity counters are
+maintained separately.
 
 The server stores the accepted JSON text it actually received from the
 gateway (not an original RF byte capture), decoder and firmware metadata,
@@ -300,7 +333,7 @@ dashboard are still planned; the CLI exposes the raw last-seen timestamps.
 - Eight consecutive protocol violations close a socket.
 
 These are provisional single-process limits, not measured deployment
-capacity. Requests over the registry/manifest cap require operator review.
+capacity. Requests over the registry/manifest cap require operator review; native live messages can still be broadcast to wildcard subscribers.
 Gateway identity authentication does not prevent a compromised gateway or
 unauthenticated radio transmitter from inventing otherwise valid sensor
 IDs; further RF provenance and operational admission controls are future work.
@@ -314,7 +347,8 @@ addresses or populated database are included.
 `npm test` checks packet shapes and duplicate keys, identity resolution,
 auth/revocation/rotation, subscription isolation, separate serendipity,
 rolling history across restart, transaction rollback, discovery revisions,
-and transport limits. The optional WSS integration test checks actual
+transport limits, real background-worker batches, blocked-write isolation,
+queue overflow, failure recovery and graceful drain. The optional WSS integration test checks actual
 TLS trust, upgrade/subprotocol, listener and publisher exchange, and
 revocation on loopback.
 

@@ -9,8 +9,8 @@ function refuse(socket,status) {
     try {socket.end('HTTP/1.1 '+status+' '+line+'\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');}
     catch{socket.destroy();}
 }
-export function createNetwork(store,{WebSocketServer,tls,log=()=>{}}) {
-    const hub=new Hub(store,{log});
+export function createNetwork(store,{WebSocketServer,tls,writer,log=()=>{}}) {
+    const hub=new Hub(store,{writer,log});
     const server=createServer({...tls,minVersion:'TLSv1.2',maxHeaderSize:8192},(_req,res)=>{
         res.writeHead(404,{'Cache-Control':'no-store','Content-Length':'0'});res.end();
     });

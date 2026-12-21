@@ -28,7 +28,20 @@ function privateDatabase(file) {
 }
 
 export class Store {
-    constructor(file=':memory:') {
+    constructor(file=':memory:',{readOnly=false}={}) {
+        if(readOnly){
+            if(file===':memory:')throw new Error('Read-only store requires a file.');
+            const st=fs.lstatSync(file),dir=fs.lstatSync(dirname(file));
+            if(!st.isFile()||!dir.isDirectory()||(st.mode&0o077)!==0||(dir.mode&0o077)!==0||
+                st.uid!==process.getuid()||dir.uid!==process.getuid())throw new Error('Unsafe database path.');
+            this.db=new DatabaseSync(file,{readOnly:true,timeout:0});
+            try{
+                this.db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=0;');
+                if(this.db.prepare('PRAGMA user_version').get().user_version!==1)
+                    throw new Error('Unsupported database schema.');
+            }catch(e){this.db.close();throw e;}
+            return;
+        }
         privateDatabase(file);
         this.db=new DatabaseSync(file,{timeout:5000});
         try {
@@ -178,50 +191,97 @@ export class Store {
             return true;
         });
     }
+    // Live-path authorization and identity resolution are read-only.
+    // New native identities may be audible before their manifest registration.
+    resolveIngress(session,decoded) {
+        this.assertActive(session);
+        const gateway=session.gatewayId;
+        const e={...decoded};
+        if(e.kind==='serendipity')return e;
+        if(e.legacy){
+            const alias=this.get('SELECT sensor_id,decoder_profile FROM legacy_sensor_aliases WHERE gateway_id=? AND legacy_group=? AND legacy_sensor=?',gateway,e.group,e.sensorNumber);
+            if(!alias)fail('unresolved_legacy');
+            e.sensorId=alias.sensor_id;e.profile=alias.decoder_profile;
+            if(e.profile==='legacy-v1-0based')e.switch++;
+            if(e.switch<1||e.switch>6)fail('invalid_packet');
+        }
+        const prev=this.get('SELECT firmware_version FROM sensors WHERE sensor_id=?',e.sensorId);
+        if(!prev&&e.legacy)fail('unresolved_legacy');
+        e.firmwareVersion=prev?.firmware_version??null;
+        return e;
+    }
+    // Called inside a writer transaction. Authorization and alias resolution
+    // already happened at acceptance; a later revocation must not retroactively
+    // change the identity of a broadcast observation.
+    persistAccepted(session,e,raw,now) {
+        const gateway=session.gatewayId;
+        if(e.kind==='serendipity'){
+            this.run('UPDATE gateways SET last_seen=?,last_serendipity=?,serendipity_count=serendipity_count+1 WHERE gateway_id=?',now,now,gateway);
+            this.run('INSERT INTO gateway_serendipity(gateway_id,received_at,rssi,snr) VALUES(?,?,?,?)',gateway,now,e.rssi,e.snr);
+            this.run('DELETE FROM gateway_serendipity WHERE gateway_id=? AND event_id NOT IN (SELECT event_id FROM gateway_serendipity WHERE gateway_id=? ORDER BY event_id DESC LIMIT 100)',gateway,gateway);
+            return e;
+        }
+        let prev=this.get('SELECT * FROM sensors WHERE sensor_id=?',e.sensorId);
+        if(!prev){
+            if(e.legacy)fail('unresolved_legacy');
+            if(this.get('SELECT COUNT(*) n FROM sensors').n>=MAX_SENSORS)fail('rate_limited');
+            this.run('INSERT INTO sensors(sensor_id,name,hardware_family) VALUES(?,?,?)',
+                e.sensorId,'Unassigned '+e.sensorId,'nrf52840');
+            this.bump();this.assertManifestSize();
+            prev=this.get('SELECT * FROM sensors WHERE sensor_id=?',e.sensorId);
+        }
+        if(prev.packet_version!==e.packetVersion||prev.decoder_profile!==e.profile)
+            this.run('INSERT INTO sensor_firmware_history(sensor_id,observed_at,firmware_version,packet_version,decoder_profile) VALUES(?,?,?,?,?)',
+                e.sensorId,now,e.firmwareVersion,e.packetVersion,e.profile);
+        this.run(`UPDATE sensors SET first_seen=COALESCE(first_seen,?),last_seen=?,
+            last_wind=CASE WHEN ?='wind' THEN ? ELSE last_wind END,
+            last_heartbeat=CASE WHEN ?='heartbeat' THEN ? ELSE last_heartbeat END,
+            last_gateway_id=?,packet_version=?,decoder_profile=?,total_readings=total_readings+1 WHERE sensor_id=?`,
+            now,now,e.kind,now,e.kind,now,gateway,e.packetVersion,e.profile,e.sensorId);
+        this.run('UPDATE gateways SET last_seen=?,last_packet=? WHERE gateway_id=?',now,now,gateway);
+        this.run(`INSERT INTO sensor_gateways(sensor_id,gateway_id,first_seen,last_seen,last_rssi,last_snr) VALUES(?,?,?,?,?,?)
+            ON CONFLICT(sensor_id,gateway_id) DO UPDATE SET last_seen=excluded.last_seen,packet_count=packet_count+1,
+            last_rssi=excluded.last_rssi,last_snr=excluded.last_snr`,e.sensorId,gateway,now,now,e.rssi,e.snr);
+        this.run(`INSERT INTO sensor_readings(sensor_id,gateway_id,received_at,kind,chime_number,temperature,humidity,lux,voltage,raw_json,firmware_version,packet_version,decoder_profile,rssi,snr)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,e.sensorId,gateway,now,e.kind,e.switch,e.temperature,e.humidity,e.lux,e.voltage,
+            raw,e.firmwareVersion,e.packetVersion,e.profile,e.rssi,e.snr);
+        this.run('DELETE FROM sensor_readings WHERE sensor_id=? AND reading_id NOT IN (SELECT reading_id FROM sensor_readings WHERE sensor_id=? ORDER BY reading_id DESC LIMIT 100)',e.sensorId,e.sensorId);
+        return e;
+    }
+    // Synchronous reference helper for maintenance and tests, not the live hub.
     ingest(session,decoded,raw,now=time()) {
         return this.tx(()=>{
-            this.assertActive(session);
-            const gateway=session.gatewayId;
-            let e={...decoded};
-            if(e.kind==='serendipity'){
-                this.run('UPDATE gateways SET last_seen=?,last_serendipity=?,serendipity_count=serendipity_count+1 WHERE gateway_id=?',now,now,gateway);
-                this.run('INSERT INTO gateway_serendipity(gateway_id,received_at,rssi,snr) VALUES(?,?,?,?)',gateway,now,e.rssi,e.snr);
-                this.run('DELETE FROM gateway_serendipity WHERE gateway_id=? AND event_id NOT IN (SELECT event_id FROM gateway_serendipity WHERE gateway_id=? ORDER BY event_id DESC LIMIT 100)',gateway,gateway);
-                return e;
+            const e=this.resolveIngress(session,decoded);
+            return this.persistAccepted(session,e,raw,now);
+        });
+    }
+    persistBatch(items) {
+        return this.tx(()=>{
+            let written=0,failed=0;const failedIndices=[];
+            for(const [index,item] of items.entries()){
+                this.db.exec('SAVEPOINT item');
+                try{
+                    const id=item.session.gatewayId;
+                    switch(item.kind){
+                    case 'observation':this.persistAccepted(item.session,item.event,item.raw,item.at);break;
+                    case 'connected':
+                        this.run('UPDATE gateways SET last_connected=?,last_seen=? WHERE gateway_id=?',item.at,item.at,id);break;
+                    case 'pong':
+                        this.run('UPDATE gateways SET last_seen=? WHERE gateway_id=?',item.at,id);break;
+                    case 'reject':
+                        this.run('INSERT INTO gateway_rejections(gateway_id,received_at,code) VALUES(?,?,?)',id,item.at,item.code);
+                        this.run('DELETE FROM gateway_rejections WHERE gateway_id=? AND rejection_id NOT IN (SELECT rejection_id FROM gateway_rejections WHERE gateway_id=? ORDER BY rejection_id DESC LIMIT 100)',id,id);
+                        break;
+                    default:throw new Error('Unknown persistence item.');
+                    }
+                    this.db.exec('RELEASE item');written++;
+                }catch{
+                    // Isolate a malformed or capacity-rejected record. Any
+                    // transaction-wide fault is reported by the outer worker.
+                    this.db.exec('ROLLBACK TO item; RELEASE item');failed++;failedIndices.push(index);
+                }
             }
-            if(e.legacy){
-                const alias=this.get('SELECT sensor_id,decoder_profile FROM legacy_sensor_aliases WHERE gateway_id=? AND legacy_group=? AND legacy_sensor=?',gateway,e.group,e.sensorNumber);
-                if(!alias)fail('unresolved_legacy');
-                e.sensorId=alias.sensor_id;e.profile=alias.decoder_profile;
-                if(e.profile==='legacy-v1-0based')e.switch++;
-                if(e.switch<1||e.switch>6)fail('invalid_packet');
-            }
-            let prev=this.get('SELECT * FROM sensors WHERE sensor_id=?',e.sensorId);
-            if(!prev){
-                if(e.legacy)fail('unresolved_legacy');
-                if(this.get('SELECT COUNT(*) n FROM sensors').n>=MAX_SENSORS)fail('rate_limited');
-                this.run('INSERT INTO sensors(sensor_id,name,hardware_family) VALUES(?,?,?)',
-                    e.sensorId,'Unassigned '+e.sensorId,'nrf52840');
-                this.bump();this.assertManifestSize();
-                prev=this.get('SELECT * FROM sensors WHERE sensor_id=?',e.sensorId);
-            }
-            if(prev.packet_version!==e.packetVersion||prev.decoder_profile!==e.profile)
-                this.run('INSERT INTO sensor_firmware_history(sensor_id,observed_at,firmware_version,packet_version,decoder_profile) VALUES(?,?,?,?,?)',
-                    e.sensorId,now,prev.firmware_version,e.packetVersion,e.profile);
-            this.run(`UPDATE sensors SET first_seen=COALESCE(first_seen,?),last_seen=?,
-                last_wind=CASE WHEN ?='wind' THEN ? ELSE last_wind END,
-                last_heartbeat=CASE WHEN ?='heartbeat' THEN ? ELSE last_heartbeat END,
-                last_gateway_id=?,packet_version=?,decoder_profile=?,total_readings=total_readings+1 WHERE sensor_id=?`,
-                now,now,e.kind,now,e.kind,now,gateway,e.packetVersion,e.profile,e.sensorId);
-            this.run('UPDATE gateways SET last_seen=?,last_packet=? WHERE gateway_id=?',now,now,gateway);
-            this.run(`INSERT INTO sensor_gateways(sensor_id,gateway_id,first_seen,last_seen,last_rssi,last_snr) VALUES(?,?,?,?,?,?)
-                ON CONFLICT(sensor_id,gateway_id) DO UPDATE SET last_seen=excluded.last_seen,packet_count=packet_count+1,
-                last_rssi=excluded.last_rssi,last_snr=excluded.last_snr`,e.sensorId,gateway,now,now,e.rssi,e.snr);
-            this.run(`INSERT INTO sensor_readings(sensor_id,gateway_id,received_at,kind,chime_number,temperature,humidity,lux,voltage,raw_json,firmware_version,packet_version,decoder_profile,rssi,snr)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,e.sensorId,gateway,now,e.kind,e.switch,e.temperature,e.humidity,e.lux,e.voltage,
-                raw,prev.firmware_version,e.packetVersion,e.profile,e.rssi,e.snr);
-            this.run('DELETE FROM sensor_readings WHERE sensor_id=? AND reading_id NOT IN (SELECT reading_id FROM sensor_readings WHERE sensor_id=? ORDER BY reading_id DESC LIMIT 100)',e.sensorId,e.sensorId);
-            return e;
+            return {written,failed,failedIndices};
         });
     }
     history(id) {return this.all('SELECT * FROM sensor_readings WHERE sensor_id=? ORDER BY reading_id DESC',id);}

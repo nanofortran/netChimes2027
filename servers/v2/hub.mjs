@@ -35,8 +35,9 @@ export function authorizeUpgrade(store, req) {
     return session?{role:'gateway',session}:{status:401};
 }
 export class Hub {
-    constructor(store,{log=()=>{},now=()=>performance.now(),wall=()=>new Date().toISOString()}={}) {
-        this.store=store;this.log=log;this.now=now;this.wall=wall;
+    constructor(store,{writer,log=()=>{},now=()=>performance.now(),wall=()=>new Date().toISOString()}={}) {
+        if(!writer||typeof writer.enqueue!=='function')throw new Error('Background persistence writer required.');
+        this.store=store;this.writer=writer;this.log=log;this.now=now;this.wall=wall;
         this.clients=new Map();this.lastVersion=store.version();
     }
     attach(socket,role) {
@@ -47,7 +48,7 @@ export class Hub {
         // Install error listener before any termination path.
         socket.on('error',()=>{this.detach(socket);this.kill(socket);});
         socket.on('close',()=>this.detach(socket));
-        if(socket.protocol!==SUBPROTOCOL|| (state.session&&!this.store.connected(state.session,this.wall()))) {
+        if(socket.protocol!==SUBPROTOCOL|| (state.session&&!this.store.active(state.session))) {
             this.kill(socket);return false;
         }
         if(state.session){
@@ -55,15 +56,20 @@ export class Hub {
             for(const [other,existing] of this.clients)if(existing.session?.gatewayId===state.session.gatewayId)this.kill(other);
         }
         this.clients.set(socket,state);
+        if(state.session)this.queueForStorage({kind:'connected',session:state.session,at:this.wall()});
         socket.on('message',(data,binary)=>this.message(socket,data,binary));
         socket.on('pong',()=>{
             if(!this.clients.has(socket))return;
             try {
-                if(state.session&&!this.store.pong(state.session,this.wall())){this.kill(socket);return;}
+                if(state.session&&!this.store.active(state.session)){this.kill(socket);return;}
                 state.alive=true;
+                if(state.session)this.queueForStorage({kind:'pong',session:state.session,at:this.wall()});
             }catch{this.log('database_failure');this.kill(socket);}
         });
         return true;
+    }
+    queueForStorage(item){
+        try{this.writer.enqueue(item);}catch{this.log('persistence_enqueue_fault');}
     }
     detach(socket){this.clients.delete(socket);}
     kill(socket) {
@@ -127,10 +133,12 @@ export class Hub {
                 const decoded=decodeIngress(value);
                 if(decoded.kind==='serendipity'&&!state.serendipity.take())throw new ProtocolError('rate_limited');
                 const receivedAt=this.wall();
-                const normalized=this.store.ingest(state.session,decoded,typeof data==='string'?data:Buffer.from(data).toString('utf8'),receivedAt);
-                // No routing until the acceptance transaction has committed.
-                this.flushManifest();
+                const normalized=this.store.resolveIngress(state.session,decoded);
+                // Live distribution is independent of storage. Authorization
+                // and normalization precede routing; disk writes never do.
                 this.broadcast(publicEvent(normalized,receivedAt));
+                this.queueForStorage({kind:'observation',session:state.session,event:normalized,
+                    raw:typeof data==='string'?data:Buffer.from(data).toString('utf8'),at:receivedAt});
             }else{
                 rid=requestId(value);
                 const cmd=parseControl(value,id=>this.store.knownSensor(id));
@@ -150,7 +158,8 @@ export class Hub {
             if(code==='internal_error')this.log('database_or_protocol_failure');
             if(state.session){
                 try{
-                    if(!this.store.reject(state.session,code,this.wall())){this.kill(socket);return;}
+                    if(!this.store.active(state.session)){this.kill(socket);return;}
+                    this.queueForStorage({kind:'reject',session:state.session,code,at:this.wall()});
                 }catch{this.log('database_failure');this.kill(socket);return;}
             }
             this.send(socket,errorReply(code,rid));

@@ -1,14 +1,17 @@
 import fs from 'node:fs';
 import { Store } from './store.mjs';
+import { BackgroundWriter } from './persistence.mjs';
 import { createNetwork } from './network.mjs';
 
 process.umask(0o077);
-let net, store, closing=false;
-function log(event){console.log(JSON.stringify({time:new Date().toISOString(),event}));}
+let net, store, writer, reporting, closing=false;
+function log(event,details={}){console.log(JSON.stringify({time:new Date().toISOString(),event,...details}));}
 async function stop(code) {
     if(closing)return;
     closing=true;
+    clearInterval(reporting);
     try{await net?.close();}catch{}
+    try{if(writer)log('persistence_shutdown',await writer.close());}catch{}
     try{store?.close();}catch{}
     process.exit(code);
 }
@@ -25,8 +28,11 @@ async function main(){
         throw new Error('TLS private key must be a private regular file.');
     const tls={cert:fs.readFileSync(NETCHIMES_TLS_CERT),key:fs.readFileSync(NETCHIMES_TLS_KEY)};
     const {WebSocketServer}=await import('ws');
-    store=new Store(NETCHIMES_DB);
-    net=createNetwork(store,{WebSocketServer,tls,log});
+    writer=new BackgroundWriter(NETCHIMES_DB,{log});
+    await writer.start();
+    store=new Store(NETCHIMES_DB,{readOnly:true});
+    net=createNetwork(store,{WebSocketServer,tls,writer,log});
+    reporting=setInterval(()=>log('persistence_status',writer.snapshot()),60000);
     net.server.on('error',()=>{log('server_error');void stop(1);});
     net.server.listen(port,host,()=>log('server_started'));
 }

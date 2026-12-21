@@ -113,7 +113,7 @@ Serendipity (gateway):
 {"s":1}
 ```
 
-Wind and heartbeat arrays contain the hardware ID, packet format version, and environmental readings; wind additionally includes the triggered switch (1–6). The server converts incoming packets into a consistent public event format with a canonical sensor ID and receipt timestamp. The complete field definitions, units, validation and legacy compatibility rules are in the [protocol specification](docs/netChimes-Protocol-v2.0-Draft-0.3.md).
+Wind and heartbeat arrays contain the hardware ID, packet format version, and environmental readings; wind additionally includes the triggered switch (1–6). The server converts incoming packets into a consistent public event format with a canonical sensor ID and receipt timestamp. The complete field definitions, units, validation and legacy compatibility rules are in the [protocol specification](docs/netChimes-Protocol-v2.0-Draft-0.4.md).
 
 ## Physical network and compositional network
 
@@ -134,7 +134,7 @@ The proposed v2 server provides:
 - A versioned network manifest, including sensors and collections.
 - Normalization of supported legacy and current sensor packet formats.
 - SQLite-based identity, metadata and status records.
-- A private rolling history of the most recent 100 wind events and heartbeats combined per sensor.
+- A private best-effort rolling history of the latest 100 persisted wind events and heartbeats combined per sensor. Live near-real-time distribution takes precedence over database writes.
 - Administrative controls for gateway enrollment, revocation, collections and diagnostics.
 
 The public event stream is intended for use by web applications, Pure Data, Max/MSP, openFrameworks, Python and other environments. A client determines how the data is mapped to its own instruments and processes; the server does not prescribe musical or visual mappings.
@@ -145,7 +145,7 @@ Creative uses might include distributed wind instruments, environmentally actuat
 
 Version 2.0 is under design and development. The [v2 gateway v0.1.0](gateways/v2/) implements authenticated publishing, persistent local provisioning, compact/legacy forwarding, serendipity, and reconnect handling. Its dependency-free simulations pass; real radio, TLS and server integration remain untested. The remote enrollment API is still to be defined.
 
-The [v2 server v0.1.0](servers/v2/) now implements authenticated publishing, transactional SQLite retention and diagnostics, mixed-format decoding, public discovery/subscriptions, and a local administration CLI. SQLite and simulated transport tests pass; real WSS and gateway integration remain to be verified. The legacy service is unaffected.
+The [v2 server v0.2.0](servers/v2/) now broadcasts validated observations before background SQLite persistence. It implements authenticated publishing, bounded batched retention and diagnostics, mixed-format decoding, public discovery/subscriptions, and a local administration CLI. SQLite, background worker and simulated transport tests pass; real WSS and gateway integration remain to be verified. The legacy service is unaffected.
 
 The initial implementation sequence is:
 
@@ -160,7 +160,7 @@ The existing netChimes network and the proposed 2027 architecture should not be 
 
 ## Documentation
 
-- [netChimes Protocol v2.0 — Draft 0.3](docs/netChimes-Protocol-v2.0-Draft-0.3.md): full working specification, wire formats, authentication, data model, client behavior, migration and acceptance tests.
+- [netChimes Protocol v2.0 — Draft 0.4](docs/netChimes-Protocol-v2.0-Draft-0.4.md): current working specification, including near-real-time priority, wire formats, authentication, data model, client behavior, migration and acceptance tests. [Draft 0.3](docs/netChimes-Protocol-v2.0-Draft-0.3.md) is preserved for comparison.
 - [Original netChimes repository](https://github.com/nanofortran/netChimes): earlier development.
 - [Pure Data tools](https://github.com/nanofortran/Pure_Data): related reusable externals and instruments; the generic WebSocket external is a foundation for, not yet a completed implementation of, the proposed v2 ncClient.
 

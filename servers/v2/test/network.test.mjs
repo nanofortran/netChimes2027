@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import {join} from 'node:path';
 import {Store,hashBearer} from '../store.mjs';
+import {BackgroundWriter} from '../persistence.mjs';
 import {createNetwork} from '../network.mjs';
 import {SUBPROTOCOL} from '../protocol.mjs';
 
@@ -18,19 +19,21 @@ test('real TLS and WebSocket integration: upgrade, gateway, public listener, rev
     {skip:!ws?'ws dependency not installed':!openssl?'openssl unavailable':false,timeout:15000},
     async t=>{
     const dir=fs.mkdtempSync(join(os.tmpdir(),'netchimes-tls-'));
-    t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
     const certPath=join(dir,'cert.pem'),keyPath=join(dir,'key.pem');
     const gen=spawnSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes',
         '-keyout',keyPath,'-out',certPath,'-days','1','-subj','/CN=localhost',
         '-addext','subjectAltName=IP:127.0.0.1'],{stdio:'ignore'});
     assert.equal(gen.status,0);
     const cert=fs.readFileSync(certPath),key=fs.readFileSync(keyPath);
-    const store=new Store();
+    const dbPath=join(dir,'data.sqlite');
+    const store=new Store(dbPath);
     const gid=randomUUID(),bearer=randomBytes(32).toString('hex');
     store.registerGateway({gateway_id:gid,key_hash:hashBearer(bearer)});
-    const net=createNetwork(store,{WebSocketServer:ws.WebSocketServer,tls:{cert,key}});
+    const writer=new BackgroundWriter(dbPath);await writer.start();
+    const reader=new Store(dbPath,{readOnly:true});
+    const net=createNetwork(reader,{WebSocketServer:ws.WebSocketServer,tls:{cert,key},writer});
     const clients=[];
-    t.after(async()=>{for(const c of clients)c.terminate();await net.close();store.close();});
+    t.after(async()=>{for(const c of clients)c.terminate();await net.close();await writer.close();reader.close();store.close();fs.rmSync(dir,{recursive:true,force:true});});
     net.server.listen(0,'127.0.0.1'); await once(net.server,'listening');
     const url='wss://127.0.0.1:'+net.server.address().port+'/';
     function connect(protocols=[SUBPROTOCOL],options={ca:cert}){
@@ -58,6 +61,8 @@ test('real TLS and WebSocket integration: upgrade, gateway, public listener, rev
     for(let i=0;i<100&&!events.some(e=>e.type==='event');i++)
         await new Promise(r=>setTimeout(r,10));
     assert.ok(events.some(e=>e.type==='event'&&e.data[0]==='nrf52840:0123456789abcdef'));
+    for(let i=0;i<100&&store.history('nrf52840:0123456789abcdef').length!==1;i++)
+        await new Promise(r=>setTimeout(r,10));
     assert.equal(store.history('nrf52840:0123456789abcdef').length,1);
     next=once(listener,'message');listener.send('{"s":1}');
     assert.equal(JSON.parse((await next)[0]).code,'forbidden');

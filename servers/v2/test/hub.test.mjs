@@ -24,7 +24,7 @@ function gateway(store){
 }
 function setup(t){
     const store=new Store();t.after(()=>store.close());let monotonic=0,stamp=0;
-    const hub=new Hub(store,{now:()=>monotonic,wall:()=>new Date(Date.UTC(2026,11,21,0,0,stamp++)).toISOString()});
+    const hub=new Hub(store,{writer:{enqueue:item=>store.persistBatch([item])},now:()=>monotonic,wall:()=>new Date(Date.UTC(2026,11,21,0,0,stamp++)).toISOString()});
     t.after(()=>hub.shutdown());
     const g=gateway(store);const pub=new Socket();hub.attach(pub,g.role);
     const listener=()=>{const s=new Socket();hub.attach(s,{role:'listener'});return s;};
@@ -47,21 +47,23 @@ test('upgrade requires subprotocol and rejects incomplete, duplicate, invalid an
     s.setGatewayStatus(g.gid,'revoked');assert.equal(authorizeUpgrade(s,req(auth)).status,401);
 });
 test('publisher routing, subscription, new sensor manifest notification, no gateway attribution',t=>{
-    const {store,pub,listener}=setup(t),all=listener(),silent=listener(),onlyS=listener();
+    const {store,pub,listener,hub}=setup(t),all=listener(),silent=listener(),onlyS=listener();
     all.message(sub(['*'],['wind','heartbeat','serendipity']));
     onlyS.message(sub([],['serendipity']));
     assert.equal(all.sent[0].type,'subscriptions');
     pub.message({...wind,r:[-91,7.5]});pub.message(heart);pub.message({s:1});
-    assert.deepEqual(all.sent.slice(1).map(x=>x.type),['manifest_updated','event','event','serendipity']);
-    assert.deepEqual(all.sent[2].data,[id,3,9.2,79,97.22,0]);
-    assert.equal(all.sent[3].data[1],null);
+    // The manifest update follows asynchronous registration, not the first event.
+    hub.sweep();
+    assert.deepEqual(all.sent.slice(1).map(x=>x.type),['event','event','serendipity','manifest_updated']);
+    assert.deepEqual(all.sent[1].data,[id,3,9.2,79,97.22,0]);
+    assert.equal(all.sent[2].data[1],null);
     assert.equal(silent.sent.length,1);assert.equal(silent.sent[0].type,'manifest_updated');
-    assert.equal(onlyS.sent.at(-1).type,'serendipity');
+    assert.equal(onlyS.sent.at(-2).type,'serendipity');
     assert.equal(pub.sent.length,0);
     assert.equal(store.history(id).length,2);
     assert.equal(store.history(id).at(-1).rssi,-91);
-    assert.equal(all.sent[2].rssi,undefined);
-    assert.equal(all.sent[2].gateway_id,undefined);
+    assert.equal(all.sent[1].rssi,undefined);
+    assert.equal(all.sent[1].gateway_id,undefined);
     all.message({type:'request',request:'manifest',request_id:'m1'});
     assert.equal(all.sent.at(-1).request_id,'m1');
     assert.equal(all.sent.at(-1).sensors[0].id,id);
