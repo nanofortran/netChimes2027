@@ -143,6 +143,8 @@ Creative uses might include distributed wind instruments, environmentally actuat
 
 ## Development status and roadmap
 
+> **Experimental infrastructure — not production-ready.** Much of netChimes2027 remains untested. Passing unit, simulated transport, SQLite and local HTTPS tests does not establish that the complete system works in the field. End-to-end gateway/server/client integration, physical radio hardware, mixed sensor firmware, browser usability, TLS deployment, load, latency, power and long-running reliability remain to be validated. The existing live network has not been migrated to this implementation.
+
 Version 2.0 is under design and development. The [v2 gateway v0.2.0](gateways/v2/) implements authenticated publishing, persistent local provisioning, compact/legacy forwarding, serendipity, and reconnect handling. Its dependency-free simulations pass; real radio, TLS and server integration remain untested. It includes an optional HTTPS invitation enrollment utility; the gateway generates and retains its own key.
 
 The [v2 server v0.3.0](servers/v2/) now broadcasts validated observations before background SQLite persistence. It implements authenticated publishing, bounded batched retention and diagnostics, mixed-format decoding, public discovery/subscriptions, a local administration CLI, and a separate private HTTPS [administrative interface](servers/v2/admin-web/README.md) for gateway enrollment, sensor metadata, collections and diagnostics. Real loopback HTTPS administration tests pass. SQLite, background worker and simulated transport tests pass; real WSS and gateway integration remain to be verified. The legacy service is unaffected.

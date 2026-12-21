@@ -81,7 +81,7 @@ existing authorization checks.
 
 - Native sensors have no gateway-specific credentials or registration
   requirement. The first valid observation can be broadcast before database
-  registration. Manage a discovered sensor's display name and private hardware
+  registration. Use **Edit Metadata** to change a discovered sensor's display name and private hardware
   revision or firmware metadata. Pre-register a known ID if desired.
 - Legacy packets lacking a globally unique ID require an explicit per-receiver
   alias from numeric group/sensor number to the canonical sensor ID. This is
@@ -101,6 +101,11 @@ existing authorization checks.
   notification system, sensor deletion or retention policy changes are included.
 
 ## Tests and limitations
+
+**Experimental; not production-ready.** The administrative interface and much
+of the surrounding v2 infrastructure have not been tested end to end on
+physical gateways or against a deployed netChimes network. Browser usability
+has not yet been verified. Local tests are not a production readiness claim.
 
 `npm test` in servers/v2 runs store, session and real loopback HTTPS tests
 (using OpenSSL for a temporary certificate) alongside the existing server
