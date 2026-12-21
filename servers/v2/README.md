@@ -143,17 +143,48 @@ appropriate private staging bind address and port, and install a suitable
 certificate and private key at the configured paths. Enrollment and WSS
 are distinct endpoints. Manual gateway registration can be used instead.
 
-Generate the administrator password **once**, from a private terminal:
+Set the administrator password **once**, from a private interactive terminal.
+To choose your own password:
 
 ```sh
 sudo -u netchimes-server-v2 /usr/bin/env node \
   /opt/netchimes-server-v2/current/admin-web/setup.mjs \
-  --file /var/lib/netchimes-server-v2/auth/admin-auth.json
+  --file /var/lib/netchimes-server-v2/auth/admin-auth.json --choose
 ```
 
-Save the generated password privately; only its salted hash is stored.
-The command refuses overwriting the auth file. Do not run it on every
-upgrade or capture its output in a service log.
+Enter and confirm a unique password of at least 15 characters (spaces
+are allowed). The terminal hides both entries. The setup tool accepts
+neither password arguments nor piped password input. To generate a
+random password instead, use `--generate` (also the default when no
+mode is selected); save the one-time output in a password manager.
+Only a salted scrypt hash is stored, in a private service-owned directory.
+Initial setup never overwrites an existing authentication file.
+
+### Reset an existing administrator password
+
+This is a local recovery procedure for a server administrator with sudo
+access, not a public web reset endpoint. No old password is required.
+Stop only the admin service, then supply and confirm the new password:
+
+```sh
+sudo systemctl stop netchimes-admin-v2.service
+sudo -u netchimes-server-v2 /usr/bin/env node \
+  /opt/netchimes-server-v2/current/admin-web/setup.mjs \
+  --file /var/lib/netchimes-server-v2/auth/admin-auth.json --reset
+sudo systemctl start netchimes-admin-v2.service
+```
+
+Only the valid existing authentication hash file is atomically replaced;
+gateway keys, sensor records, collections, database and WSS router are
+unchanged. Restarting the admin process loads the new hash and invalidates
+all existing admin sessions. The optional enrollment listener is briefly
+unavailable while admin is stopped. If confirmation or reset fails, resume
+the admin service using the unchanged credentials (if disk I/O fails,
+inspect the auth file privately before proceeding). If the auth file is
+missing or invalid, investigate and recover it rather than silently
+creating a new one. Never pass passwords via arguments, environment
+variables, command history or logs. The interactive mode requires a
+terminal and the Linux `stty` utility.
 
 Start the services individually after the above setup:
 

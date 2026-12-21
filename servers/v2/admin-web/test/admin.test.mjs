@@ -8,7 +8,7 @@ import {execFileSync} from 'node:child_process';
 import {request} from 'node:https';
 import {AdminStore} from '../admin-store.mjs';
 import {Store} from '../../store.mjs';
-import {createAuth,loadAuth,verifyPassword,Sessions,cookieHeader} from '../auth.mjs';
+import {createAuth,resetAuth,loadAuth,verifyPassword,Sessions,cookieHeader} from '../auth.mjs';
 import {createAdminHandler,createEnrollmentHandler,createHttps} from '../http.mjs';
 const identity=()=>{const bearer=randomBytes(32).toString('hex');return {bearer,gateway_id:randomUUID(),key_hash:createHash('sha256').update(bearer).digest('hex')};};
 const temp=t=>{const dir=fs.mkdtempSync(path.join(os.tmpdir(),'nc-admin-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));return dir;};
@@ -45,6 +45,29 @@ test('admin password is salted and hashed, session expiry and cookie flags',asyn
     let now=1000;const sessions=new Sessions({clock:()=>now,idle:100,lifetime:250}),s=sessions.issue();
     const header=cookieHeader(s.value);assert.match(header,/Secure; HttpOnly; SameSite=Strict/);
     const a=sessions.identify(header);assert(sessions.csrfValid(a,s.csrf));assert(!sessions.csrfValid(a,'wrong'));now+=101;assert.equal(sessions.identify(header),null);
+});
+test('chosen passwords and atomic reset preserve permissions and reject unintended overwrite',async t=>{
+    const dir=temp(t),file=path.join(dir,'auth.json');
+    const original=randomBytes(24).toString('base64url'),replacement=randomBytes(24).toString('base64url');
+    await assert.rejects(createAuth(file,'short'),/at least 15/);
+    assert(!fs.existsSync(file));
+    await assert.rejects(resetAuth(file,replacement));
+    await createAuth(file,original);
+    const previous=fs.readFileSync(file,'utf8');
+    await assert.rejects(createAuth(file,replacement));
+    await assert.rejects(resetAuth(file,'short'));
+    assert.equal(fs.readFileSync(file,'utf8'),previous);
+    await resetAuth(file,replacement);
+    const current=loadAuth(file);
+    assert.equal(fs.statSync(file).mode&0o777,0o600);
+    assert.notEqual(current.salt,JSON.parse(previous).salt);
+    assert(await verifyPassword(current,replacement));
+    assert(!await verifyPassword(current,original));
+    assert(!fs.readFileSync(file,'utf8').includes(replacement));
+    assert.deepEqual(fs.readdirSync(dir),['auth.json']);
+    const link=path.join(dir,'alias.json');fs.symlinkSync(file,link);
+    await assert.rejects(resetAuth(link,original));
+    assert(await verifyPassword(loadAuth(file),replacement));
 });
 test('real loopback HTTPS: login, CSRF, invitation, isolated enrollment listener',async t=>{
     const dir=temp(t),cert=path.join(dir,'cert.pem'),key=path.join(dir,'key.pem');

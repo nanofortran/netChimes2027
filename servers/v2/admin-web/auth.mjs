@@ -10,14 +10,58 @@ const token=()=>randomBytes(32).toString('base64url');
 const digest=v=>createHash('sha256').update(v,'utf8').digest('hex');
 export const COOKIE='__Host-netchimes_admin';
 
-export async function createAuth(file){
-    const password=token(),salt=randomBytes(16).toString('hex');
+// Passwords chosen locally must be at least 15 Unicode code points.
+// The upper bound matches the existing login verifier; do not trim input.
+export function validatePassword(password){
+    if(typeof password!=='string'||[...password].length<15||password.length>256||
+        /[\x00-\x1f\x7f-\x9f]/u.test(password))
+        throw Error('Use a unique password of at least 15 characters (at most 256 UTF-16 code units); no control characters.');
+}
+function privateParent(file){
+    const parent=dirname(file),st=fs.lstatSync(parent);
+    if(!st.isDirectory()||(st.mode&0o077)!==0||st.uid!==process.getuid())
+        throw Error('Authentication directory must be private and service-owned.');
+    return parent;
+}
+async function passwordRecord(password){
+    validatePassword(password);
+    const salt=randomBytes(16).toString('hex');
     const hash=(await scrypt(password,salt,32,params)).toString('hex');
-    const fd=fs.openSync(file,'wx',0o600);
-    try{fs.writeFileSync(fd,JSON.stringify({salt,hash},null,2)+'\n');fs.fsyncSync(fd);}
-    finally{fs.closeSync(fd);}
-    const parent=fs.openSync(dirname(file),'r');try{fs.fsyncSync(parent);}finally{fs.closeSync(parent);}
+    return JSON.stringify({salt,hash},null,2)+'\n';
+}
+function publishRecord(file,parent,record,prior=null){
+    const temp=file+'.tmp-'+randomBytes(16).toString('hex');
+    const fd=fs.openSync(temp,'wx',0o600);
+    try{
+        try{fs.writeFileSync(fd,record);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+        if(prior){
+            // Refuse if another operation replaced the original while deriving
+            // the new password. The private parent is owned by this account.
+            const current=fs.lstatSync(file);
+            if(!current.isFile()||current.dev!==prior.dev||current.ino!==prior.ino||
+                current.uid!==process.getuid()||(current.mode&0o077)!==0)
+                throw Error('Authentication file changed during reset.');
+            fs.renameSync(temp,file);
+        }else{
+            // Exclusive initial creation: link fails if the target exists.
+            fs.linkSync(temp,file);
+        }
+    }finally{fs.rmSync(temp,{force:true});}
+    const dir=fs.openSync(parent,'r');try{fs.fsyncSync(dir);}finally{fs.closeSync(dir);}
+}
+export async function createAuth(file,password=token()){
+    const parent=privateParent(file);
+    const record=await passwordRecord(password);
+    publishRecord(file,parent,record);
     return password;
+}
+export async function resetAuth(file,password){
+    const parent=privateParent(file);
+    // Reset is deliberately limited to an existing, valid, private hash file.
+    const prior=fs.lstatSync(file);
+    loadAuth(file);
+    const record=await passwordRecord(password);
+    publishRecord(file,parent,record,prior);
 }
 export function loadAuth(file){
     const fd=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);

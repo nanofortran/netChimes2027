@@ -14,14 +14,36 @@ ownership as the WSS service. Keep all private files outside the checkout.
 
 ```sh
 umask 077
+mkdir -p "$HOME/.config/netchimes-server/data"
+chmod 700 "$HOME/.config/netchimes-server" "$HOME/.config/netchimes-server/data"
 export NETCHIMES_DB="$HOME/.config/netchimes-server/data/netchimes.sqlite"
 export NETCHIMES_ADMIN_AUTH="$HOME/.config/netchimes-server/admin-auth.json"
-npm run admin:setup -- --file "$NETCHIMES_ADMIN_AUTH"
+npm run admin:setup -- --file "$NETCHIMES_ADMIN_AUTH" --choose
 ```
 
-Save the randomly generated administrator password in a password manager.
-Only its salted scrypt hash is stored. The setup command never overwrites an
-existing file. Do not capture setup output in service logs.
+Choose and confirm a unique password of at least 15 characters. Both entries
+are hidden and require an interactive terminal. Alternatively pass `--generate`
+(or omit the mode) to print a randomly generated password once; save it in a
+password manager. Only its salted scrypt hash is stored in the private directory.
+Initial setup never overwrites an existing file. Do not capture generated
+password output in service logs.
+
+### Password recovery
+
+Stop the admin process (not the musical WSS server), then run as the same
+service user:
+
+```sh
+npm run admin:setup -- --file "$NETCHIMES_ADMIN_AUTH" --reset
+```
+
+Enter and confirm a new password; no old password is required. Reset atomically
+replaces only the existing valid authentication hash file. Restart the admin
+process to load the new password and invalidate all in-memory sessions. The
+optional enrollment endpoint is briefly unavailable, but the SQLite database,
+gateway credentials and live WSS stream are unchanged. For the installed
+systemd service, see [server setup and reset instructions](../README.md).
+Passwords are never accepted via command-line values or pipes.
 
 Supply a certificate trusted by your browser and its private key, owned by
 the service user (0600). The origin must exactly match the browser address,
