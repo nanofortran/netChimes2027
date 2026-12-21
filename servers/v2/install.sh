@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+# Experimental installer for the netChimes v2 server and administrative UI.
+set -Eeuo pipefail
+umask 022
+export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+unset NODE_OPTIONS NODE_PATH
+ACCOUNT=netchimes-server-v2
+APP=/opt/netchimes-server-v2
+STATE=/var/lib/netchimes-server-v2
+ETC=/etc/netchimes-server-v2
+UNIT_DIR=/etc/systemd/system
+SOURCE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+die(){ printf 'netChimes server installer: %s\n' "$*" >&2; exit 1; }
+usage(){
+    cat <<'HELP'
+netChimes v2 server installer (experimental)
+    bash install.sh --check  # preflight, no changes
+    sudo bash install.sh     # install or update
+Installs the event server and administrative HTTPS services.
+Does not create TLS credentials, generate admin passwords, start/enable
+services, alter firewalls, or migrate legacy data. See the README.
+HELP
+}
+check=0
+case "${1:-}" in
+    --help|-h) [[ $# == 1 ]] || die 'Unexpected arguments.'; usage; exit 0 ;;
+    --check) [[ $# == 1 ]] || die 'Unexpected arguments.'; check=1 ;;
+    '') [[ $# == 0 ]] || die 'Unexpected arguments.' ;;
+    *) die 'Unknown option; use --help.' ;;
+esac
+[[ "$(uname -s)" == Linux ]] || die 'Linux is required.'
+for cmd in node npm openssl systemctl runuser getent useradd install flock; do
+    command -v "$cmd" >/dev/null || die "Missing system-wide dependency: $cmd"
+done
+node -e 'if(Number(process.versions.node.split(".")[0])<24)process.exit(1); require("node:sqlite")' >/dev/null 2>&1 ||
+    die 'Node.js 24 or newer with node:sqlite must be installed system-wide (not solely via nvm).'
+openssl version >/dev/null || die 'OpenSSL is required for integration tests.'
+[[ -d /run/systemd/system ]] || die 'This host is not running systemd.'
+# Fixed paths only: never copy secrets, live databases, or local environment files.
+files=(
+    package.json server.mjs admin.mjs hub.mjs network.mjs persistence.mjs
+    persistence-worker.mjs protocol.mjs schema.sql store.mjs
+    admin-web/admin-store.mjs admin-web/auth.mjs admin-web/http.mjs
+    admin-web/main.mjs admin-web/setup.mjs
+    admin-web/public/index.html admin-web/public/app.js admin-web/public/styles.css
+    admin-web/test/admin.test.mjs
+    test/hub.test.mjs test/network.test.mjs test/persistence.test.mjs
+    test/protocol.test.mjs test/store.test.mjs
+)
+units=(netchimes-server-v2.service netchimes-admin-v2.service)
+for f in "${files[@]}" "${units[@]}" server.env.example admin.env.example; do
+    [[ -f "$SOURCE/$f" && ! -L "$SOURCE/$f" ]] || die "Incomplete checkout: $f"
+done
+if ((check)); then
+    printf 'Preflight passed. Dependency installation and deployment are not yet validated.\n'
+    exit 0
+fi
+[[ $EUID == 0 ]] || die 'Run sudo bash install.sh.'
+BUILD_USER="${SUDO_USER:-}"
+[[ -n "$BUILD_USER" && "$BUILD_USER" != root && "$BUILD_USER" != "$ACCOUNT" ]] ||
+    die 'Invoke sudo from a normal, non-root login account.'
+[[ "$(id -u "$BUILD_USER")" != 0 ]] || die 'Build account must not be root.'
+root_dir(){
+    local p="$1" mode="$2"
+    [[ ! -L "$p" ]] || die "Unsafe directory: $p"
+    if [[ -e "$p" ]]; then
+        [[ -d "$p" && "$(stat -c %u "$p")" == 0 ]] || die "Unsafe directory: $p"
+        local actual; actual="$(stat -c %a "$p")"
+        (( (8#$actual & 022) == 0 )) || die "Directory writable by others: $p"
+        if [[ "$mode" == 0700 && "$actual" != 700 ]]; then die "Directory must be mode 0700: $p"; fi
+    else
+        install -d -o root -g root -m "$mode" "$p"
+    fi
+}
+root_dir "$APP" 0755
+root_dir "$APP/releases" 0755
+root_dir "$ETC" 0700
+exec 9>"$APP/.install.lock"
+flock -n 9 || die 'Another installation is in progress.'
+[[ ! -e "$APP/current" || -L "$APP/current" ]] || die 'Existing current path is not a symlink.'
+# Refuse to overwrite a different pre-existing service.
+for unit in "${units[@]}"; do
+    expected="$(grep '^Description=' "$SOURCE/$unit")"
+    dest="$UNIT_DIR/$unit"
+    if [[ -e "$dest" || -L "$dest" ]]; then
+        [[ -f "$dest" && ! -L "$dest" ]] || die "Unsafe existing service: $unit"
+        grep -Fxq "$expected" "$dest" || die "Existing service is unrelated: $unit"
+    fi
+done
+if ! getent passwd "$ACCOUNT" >/dev/null; then
+    useradd --system --user-group --home-dir "$STATE" --no-create-home --shell /usr/sbin/nologin "$ACCOUNT"
+fi
+[[ "$(id -u "$ACCOUNT")" != 0 && "$(id -gn "$ACCOUNT")" == "$ACCOUNT" ]] || die 'Existing service account not suitable.'
+private_dir(){
+    local p="$1"
+    [[ ! -L "$p" ]] || die "Unsafe private directory: $p"
+    if [[ -e "$p" ]]; then
+        [[ -d "$p" && "$(stat -c %u "$p")" == "$(id -u "$ACCOUNT")" && "$(stat -c %a "$p")" == 700 ]] ||
+            die "Existing directory must be service-owned and mode 0700: $p"
+    else
+        install -d -o "$ACCOUNT" -g "$ACCOUNT" -m 0700 "$p"
+    fi
+}
+# The service user owns state. Refuse existing unsafe paths; never chmod/chown
+# a populated database, authentication file or existing TLS credentials.
+private_dir "$STATE"
+private_dir "$STATE/data"
+private_dir "$STATE/tls"
+private_dir "$STATE/auth"
+# Existing environment files are preserved, including all operator settings.
+for name in server admin; do
+    dest="$ETC/$name.env"
+    if [[ -e "$dest" || -L "$dest" ]]; then
+        [[ -f "$dest" && ! -L "$dest" && "$(stat -c %u "$dest")" == 0 && "$(stat -c %a "$dest")" == 600 ]] ||
+            die "Existing environment file must be root-owned and mode 0600: $dest"
+    else
+        install -o root -g root -m 0600 "$SOURCE/$name.env.example" "$dest"
+    fi
+done
+stage="$(mktemp -d "$APP/releases/release.XXXXXXXX")"
+published=0
+cleanup(){
+    local rc=$?
+    if ((published==0)); then rm -rf -- "$stage"; fi
+    rm -f -- "$APP/.current.$$"
+    if ((rc!=0)); then printf 'Installation failed. Existing database, authentication files and running services were not deliberately modified.\n' >&2; fi
+}
+trap cleanup EXIT
+for f in "${files[@]}"; do
+    install -D -m 0644 "$SOURCE/$f" "$stage/$f"
+done
+if [[ -f "$SOURCE/package-lock.json" && ! -L "$SOURCE/package-lock.json" ]]; then
+    install -m 0644 "$SOURCE/package-lock.json" "$stage/package-lock.json"
+fi
+chown -hR "$BUILD_USER:$(id -gn "$BUILD_USER")" "$stage"
+printf 'Installing dependencies and running tests as %s (not root)…\n' "$BUILD_USER"
+runuser -u "$BUILD_USER" -- env HOME="$stage" npm_config_cache="$stage/.npm-cache" bash -c '
+    set -e
+    cd "$1"
+    if [[ -f package-lock.json ]]; then npm ci --omit=dev --no-audit --no-fund
+    else npm install --omit=dev --no-audit --no-fund; fi
+    # Ensure the real WSS integration test cannot skip due to a missing library.
+    node --input-type=module -e "import {WebSocketServer} from '\''ws'\''; if(!WebSocketServer)process.exit(1)"
+    openssl version >/dev/null
+    npm test
+' bash "$stage"
+rm -rf -- "$stage/.npm-cache"
+chown -hR root:root "$stage"
+chmod -R go-w "$stage"
+chmod 0755 "$stage"
+for unit in "${units[@]}"; do
+    install -o root -g root -m 0644 "$SOURCE/$unit" "$UNIT_DIR/$unit"
+done
+systemctl daemon-reload
+ln -s -- "$stage" "$APP/.current.$$"
+mv -Tf -- "$APP/.current.$$" "$APP/current"
+published=1
+printf '\nnetChimes v2 services installed, but not started or enabled.\n'
+printf 'Release: %s\nConfiguration: %s/{server,admin}.env\nPrivate state: %s\n' "$stage" "$ETC" "$STATE"
+printf 'Next: supply trusted TLS certificate/key files; run admin setup once; review bindings and start each service explicitly. See README.\n'

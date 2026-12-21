@@ -40,7 +40,194 @@ All application messages are UTF-8 JSON text. The upgrade path is
 explicit identity mappings; the old unauthenticated WebSocket protocol
 is not exposed by this implementation.
 
-## Install and test
+## Install as systemd services (experimental)
+
+The installer targets a systemd-based Linux server (for example Ubuntu).
+It is not yet production- or field-tested. Use a staged host or alternate
+port, retain the legacy service, and do not migrate existing data automatically.
+The installer never starts services, opens firewall ports or generates
+credentials. It also never overwrites existing private state or configuration.
+
+### 1. Prepare and install
+
+Install system-wide Node.js **24 or newer** with `node:sqlite`, npm, Git
+and OpenSSL. Node available only through a shell-local nvm setup is not
+sufficient for these system services. For Ubuntu/Debian, install the
+remaining prerequisites as needed:
+
+```sh
+sudo apt update
+sudo apt install git openssl ca-certificates
+node --version
+npm --version
+git clone https://github.com/nanofortran/netChimes2027.git
+cd netChimes2027/servers/v2
+bash install.sh --check
+sudo bash install.sh
+```
+
+The installer installs dependencies and runs the tests as the invoking
+non-root user, including the real loopback TLS/WebSocket integration test
+with ws and OpenSSL installed. A failed build or test prevents release
+activation. It installs versioned, root-owned application files under
+`/opt/netchimes-server-v2/releases/`, selects a release through a
+`current` symlink, and retains older releases.
+
+| Installed component | Path |
+| --- | --- |
+| WSS service | `netchimes-server-v2.service` |
+| Admin HTTPS / optional enrollment service | `netchimes-admin-v2.service` |
+| WSS settings | `/etc/netchimes-server-v2/server.env` |
+| Admin settings | `/etc/netchimes-server-v2/admin.env` |
+| Private SQLite database | `/var/lib/netchimes-server-v2/data/netchimes.sqlite` |
+| TLS files | `/var/lib/netchimes-server-v2/tls/` |
+| Administrator password digest | `/var/lib/netchimes-server-v2/auth/admin-auth.json` |
+
+Both processes run as the dedicated unprivileged account
+`netchimes-server-v2` because the existing SQLite store requires private
+files owned by the process user. They are independent systemd processes,
+not separate security principals. The musical router still broadcasts
+before background SQLite writes. The admin service does not run in the
+musical router's event loop. A compromised process sharing this account
+could access the other process's credentials/state; stronger privilege
+separation would require a redesigned database/authorization boundary.
+
+### 2. Supply trusted TLS certificates
+
+Obtain valid TLS certificates for the actual WSS and administrative
+hostnames (or suitable privately trusted certificates for the test network).
+Certificates must match the names/IPs used by gateways and browsers.
+For each listener, the key must be a **regular file, service-owned,
+mode 0600**. Copy certificate chains and keys into the private TLS
+directory. Example paths below are placeholders for your existing files;
+do not use real key contents in shell commands or Git:
+
+```sh
+sudo install -o netchimes-server-v2 -g netchimes-server-v2 -m 0600 \
+  /path/to/wss-fullchain.pem /var/lib/netchimes-server-v2/tls/server-cert.pem
+sudo install -o netchimes-server-v2 -g netchimes-server-v2 -m 0600 \
+  /path/to/wss-private-key.pem /var/lib/netchimes-server-v2/tls/server-key.pem
+sudo install -o netchimes-server-v2 -g netchimes-server-v2 -m 0600 \
+  /path/to/admin-fullchain.pem /var/lib/netchimes-server-v2/tls/admin-cert.pem
+sudo install -o netchimes-server-v2 -g netchimes-server-v2 -m 0600 \
+  /path/to/admin-private-key.pem /var/lib/netchimes-server-v2/tls/admin-key.pem
+```
+
+Certificates and keys are not generated or renewed by this installer.
+When renewing, securely replace the copies during a maintenance window
+and restart the affected service. Never disable TLS verification.
+Keep the private state directory outside the repository.
+
+### 3. Review the configuration and first start
+
+```sh
+sudoedit /etc/netchimes-server-v2/server.env
+sudoedit /etc/netchimes-server-v2/admin.env
+```
+
+The installer defaults to WSS on **127.0.0.1:7778** (an alternate
+test port, to avoid intentionally replacing a legacy port 7777 service)
+and admin HTTPS on **127.0.0.1:8443**. Both ports must be unused; choose
+other unused ports if necessary. For a Pi on a separate machine, bind
+WSS to the server's reachable staging-network IP and configure firewall
+access only for the required test network. Use that port and the
+certificate's trusted hostname in the gateway installation command.
+Keep admin loopback/private; its exact configured HTTPS origin,
+including port, must match the browser address. For remote admin,
+use a private VPN or SSH tunnel with matching hostname and certificate
+trust. Do not expose the admin listener to the public internet.
+
+The enrollment-only listener is disabled by default. For remote invitation
+enrollment uncomment the four enrollment settings in admin.env, choose an
+appropriate private staging bind address and port, and install a suitable
+certificate and private key at the configured paths. Enrollment and WSS
+are distinct endpoints. Manual gateway registration can be used instead.
+
+Generate the administrator password **once**, from a private terminal:
+
+```sh
+sudo -u netchimes-server-v2 /usr/bin/env node \
+  /opt/netchimes-server-v2/current/admin-web/setup.mjs \
+  --file /var/lib/netchimes-server-v2/auth/admin-auth.json
+```
+
+Save the generated password privately; only its salted hash is stored.
+The command refuses overwriting the auth file. Do not run it on every
+upgrade or capture its output in a service log.
+
+Start the services individually after the above setup:
+
+```sh
+sudo systemctl start netchimes-server-v2.service
+sudo systemctl status netchimes-server-v2.service
+sudo systemctl start netchimes-admin-v2.service
+sudo systemctl status netchimes-admin-v2.service
+sudo journalctl -u netchimes-server-v2.service -f
+# In a second terminal:
+sudo journalctl -u netchimes-admin-v2.service -f
+```
+
+The database is created on first start with private permissions, unless
+a valid installed database already exists. Do not copy a live SQLite file
+alone or import the legacy database without a separate migration plan.
+
+Open the configured admin HTTPS URL, sign in, enroll the test Pi or manually
+register its UUID/digest, confirm WSS connectivity, test wind and heartbeat
+delivery, and check diagnostics. Verify the existing live service is
+unaffected. Once ready for a boot test:
+
+```sh
+sudo systemctl enable netchimes-server-v2.service netchimes-admin-v2.service
+```
+
+Both services restart on failure after 10 seconds. To stop/disable this
+test deployment, without deleting the private database or credentials:
+
+```sh
+sudo systemctl disable --now netchimes-admin-v2.service netchimes-server-v2.service
+```
+
+### 4. Local administration without the web interface
+
+Use the installed service account and the same database:
+
+```sh
+sudo -u netchimes-server-v2 env NETCHIMES_DB=/var/lib/netchimes-server-v2/data/netchimes.sqlite \
+  /usr/bin/env node /opt/netchimes-server-v2/current/admin.mjs gateway-list
+```
+
+For manual enrollment, use `gateway-register --file - --name "Test Pi"`
+instead of `gateway-list`, paste the private gateway UUID/digest JSON
+record into stdin and complete with Ctrl-D. Never paste a bearer key.
+
+### 5. Upgrade
+
+Before upgrading back up the database consistently (including uncheckpointed
+WAL transactions; use a proper SQLite backup or stop both services first)
+and preserve the TLS/auth files and environment settings separately.
+From the repository root:
+
+```sh
+git pull
+cd servers/v2
+sudo bash install.sh
+sudo systemctl restart netchimes-server-v2.service netchimes-admin-v2.service
+```
+
+The installer builds and tests before switching the selected release;
+it does not restart a running process or overwrite existing environment
+files, database or credentials. Coordinate upgrades/restarts during
+a maintenance window. For future schema changes, follow version-specific
+migration instructions before restarting; selecting older code is not
+a database rollback. Previous release directories are retained, but
+do not delete the active release or persistent state.
+
+**Validation so far:** shell and service-unit syntax, local SQLite and
+worker tests and loopback HTTPS tests. The installer, systemd lifecycle,
+deployed TLS, actual WSS gateway integration, sustained latency/load and
+field reliability still require testing on the target server.
+
+## Manual development install and test
 
 Node.js 24 or newer on a Linux server, with its built-in SQLite module:
 

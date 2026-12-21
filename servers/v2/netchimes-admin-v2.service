@@ -1,0 +1,30 @@
+[Unit]
+Description=netChimes v2 private administrative HTTPS service
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=netchimes-server-v2
+Group=netchimes-server-v2
+WorkingDirectory=/opt/netchimes-server-v2/current
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=NODE_ENV=production
+EnvironmentFile=/etc/netchimes-server-v2/admin.env
+ExecStart=/usr/bin/env node /opt/netchimes-server-v2/current/admin-web/main.mjs
+Restart=on-failure
+RestartSec=10s
+TimeoutStopSec=15s
+UMask=0077
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/netchimes-server-v2/data
+PrivateTmp=yes
+PrivateDevices=yes
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
