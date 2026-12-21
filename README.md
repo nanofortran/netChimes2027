@@ -20,7 +20,7 @@ This repository documents the next generation of netChimes. The version 2.0 prot
 | [`fabrication/`](fabrication/) | Mechanical drawings, 3D-printable parts, enclosures and assembly instructions. |
 | [`docs/`](docs/) | Shared protocol specifications and design documentation. |
 
-The implementation directories are initially scaffolding. The existing network and the proposed v2 architecture remain distinct.
+The implementation directories contain preserved legacy code and staged v2 implementations. The existing network and the proposed v2 architecture remain distinct.
 
 ## System architecture
 
@@ -77,7 +77,7 @@ The board/core, antenna and LoRa configuration must suit the deployment region a
 
 A local gateway receives packets from any number of sensors within radio range. The current hardware approach uses a Raspberry Pi or Orange Pi, a receive-only LoRa radio, and Node.js with the `rfm9x` and `ws` packages.
 
-The gateway does not define sensor identity or collection membership. Its role is to relay incoming packets to the server, with optional radio diagnostics. Under the proposed v2 protocol, each gateway has a unique ID and persistent authentication key, while public clients can listen without publishing credentials.
+Native sensors need only a unique identifying string and valid packet format; they do not authenticate with a gateway or require gateway-specific enrollment. The gateway does not define sensor identity or collection membership. Its role is to relay incoming packets to the server, with optional radio diagnostics. Under the proposed v2 protocol, each gateway has a unique ID and persistent authentication key, while public clients can listen without publishing credentials.
 
 ## Events and data
 
@@ -143,22 +143,25 @@ Creative uses might include distributed wind instruments, environmentally actuat
 
 ## Development status and roadmap
 
-Version 2.0 is under design and development. The [v2 gateway v0.1.0](gateways/v2/) implements authenticated publishing, persistent local provisioning, compact/legacy forwarding, serendipity, and reconnect handling. Its dependency-free simulations pass; real radio, TLS and server integration remain untested. The remote enrollment API is still to be defined.
+Version 2.0 is under design and development. The [v2 gateway v0.2.0](gateways/v2/) implements authenticated publishing, persistent local provisioning, compact/legacy forwarding, serendipity, and reconnect handling. Its dependency-free simulations pass; real radio, TLS and server integration remain untested. It includes an optional HTTPS invitation enrollment utility; the gateway generates and retains its own key.
 
-The [v2 server v0.2.0](servers/v2/) now broadcasts validated observations before background SQLite persistence. It implements authenticated publishing, bounded batched retention and diagnostics, mixed-format decoding, public discovery/subscriptions, and a local administration CLI. SQLite, background worker and simulated transport tests pass; real WSS and gateway integration remain to be verified. The legacy service is unaffected.
+The [v2 server v0.3.0](servers/v2/) now broadcasts validated observations before background SQLite persistence. It implements authenticated publishing, bounded batched retention and diagnostics, mixed-format decoding, public discovery/subscriptions, a local administration CLI, and a separate private HTTPS [administrative interface](servers/v2/admin-web/README.md) for gateway enrollment, sensor metadata, collections and diagnostics. Real loopback HTTPS administration tests pass. SQLite, background worker and simulated transport tests pass; real WSS and gateway integration remain to be verified. The legacy service is unaffected.
 
 The initial implementation sequence is:
 
 1. Validate hardware identities, compact packets and low-power heartbeat behavior.
-2. Bench-test the implemented v2 gateway and develop remote enrollment.
+2. Bench-test the implemented v2 gateway and HTTPS invitation enrollment.
 3. Stage-test the implemented server registry, firmware compatibility and rolling histories.
 4. Integration-test public discovery, collections and sensor/event subscriptions.
-5. Develop the administrative interface and public web and Pure Data clients.
+5. Validate the implemented administrative interface; develop public web and Pure Data clients.
 6. Test mixed sensor firmware, radio conditions, reconnection and real deployments.
 
 The existing netChimes network and the proposed 2027 architecture should not be conflated. Implementation details, compatibility, power performance and operational behavior still require testing.
 
 ## Documentation
+
+- [Administrative web service](servers/v2/admin-web/README.md): setup, invitation workflow, registry and diagnostics.
+- [Gateway enrollment API](docs/gateway-enrollment.md): implementation supplement to protocol Draft 0.4.
 
 - [netChimes Protocol v2.0 — Draft 0.4](docs/netChimes-Protocol-v2.0-Draft-0.4.md): current working specification, including near-real-time priority, wire formats, authentication, data model, client behavior, migration and acceptance tests. [Draft 0.3](docs/netChimes-Protocol-v2.0-Draft-0.3.md) is preserved for comparison.
 - [Original netChimes repository](https://github.com/nanofortran/netChimes): earlier development.

@@ -1,4 +1,4 @@
-# netChimes gateway v2 — v0.1.0
+# netChimes gateway v2 — v0.2.0
 
 Receive-only LoRa-to-WebSocket gateway for Raspberry Pi / Orange Pi,
 implemented against [netChimes Protocol v2.0 Draft 0.3](../../docs/netChimes-Protocol-v2.0-Draft-0.3.md).
@@ -66,7 +66,7 @@ npm run provision -- --file "$HOME/.config/netchimes/gateway.local.json" \
 Run only once per physical gateway installation. It prints an enrollment
 record containing `gateway_id` and `key_hash`, not the bearer key.
 Give the record to the administrator through an appropriate private
-channel for manual registration in the future v2 server. The digest is
+channel for manual registration in the v2 server, or use the invitation workflow below. The digest is
 SHA-256 of the exact UTF-8 bearer string (64 hex characters), encoded
 as lowercase hex, not a hash of the decoded 32 bytes. This is an explicit
 v0.1.0 encoding convention the server must match.
@@ -80,9 +80,28 @@ npm run provision -- --file "$HOME/.config/netchimes/gateway.local.json" --recor
 
 Copying the same configuration to multiple active gateways would give
 them the same identity; do not do this. Keep the file outside the
-checkout, restrict access and protect its backup. The v2 remote invitation
-and enrollment endpoint is not yet defined, so the implementation does
-not invent an API or contact an enrollment service.
+checkout, restrict access and protect its backup. The v2 server now offers an optional HTTPS enrollment service.
+See [administrative web setup](../../servers/v2/admin-web/README.md).
+
+### Enroll using an administrator invitation
+
+After provisioning, obtain a one-time invitation from the administrator.
+Save it in a private local file (mode 0600, owned by the gateway user),
+outside the checkout. Do not put the token on the command line or in logs.
+
+```sh
+npm run enroll -- --file "$HOME/.config/netchimes/gateway.local.json" \
+  --url https://enrollment.example.invalid:8444/enroll \
+  --invitation-file "$HOME/.config/netchimes/invitation.txt" \
+  --name "Example gateway" --site "Example site"
+```
+
+Use the actual administrator-provided endpoint with a trusted certificate.
+Only the UUID, digest and invitation are sent, not the gateway bearer.
+The utility refuses non-HTTPS endpoints and redirects. Retry the same
+identity/token before expiration if acknowledgement was lost. Remove the
+invitation file after success. Enrollment does not change the WSS URL or
+credentials in the local configuration.
 
 ## Start
 
@@ -173,7 +192,7 @@ Still to validate on the target Pi and a staged v2 server:
    wrong subprotocol, invalid/revoked key and redirect rejection.
 3. Server ping/pong, reconnect, no offline replay and active revocation.
 4. Native and legacy sensor packets, interference and diagnostics.
-5. Manual admin registration, then the eventual invitation workflow.
+5. Manual registration and invitation workflow with the staged server.
 6. Long runs with radio and server faults, logging and supervised restarts.
 
 References: [ws API documentation](https://github.com/websockets/ws/blob/master/doc/ws.md).

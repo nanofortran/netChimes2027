@@ -1,4 +1,4 @@
-# netChimes server v2 — v0.2.0
+# netChimes server v2 — v0.3.0
 
 Reference implementation of [netChimes Protocol v2.0 Draft 0.4](../../docs/netChimes-Protocol-v2.0-Draft-0.4.md)
 and companion to [gateway v2](../../gateways/v2/). The legacy server
@@ -127,9 +127,7 @@ provide a new digest record for the same UUID:
 npm run admin -- gateway-rotate --id "$GATEWAY_ID" --file enrollment-rotation.json
 ```
 
-No remote invitation/registration API or administrative web interface
-has been invented; those still require the enrollment and admin
-authentication design. The local CLI provides a manual first step.
+The separate [admin web service](admin-web/README.md) supports one-time invitations, remote HTTPS enrollment and the same manual registration workflow. No administrator routes are exposed by the WSS service.
 
 ### Sensor metadata
 
@@ -316,8 +314,7 @@ npm run admin -- diagnostics --id "$GATEWAY_ID"
 
 Pong updates gateway liveness only. Wind and heartbeat update their
 distinct sensor timestamps. An authenticated gateway can be online while
-its sensors are silent. The 65-minute sensor alert threshold and private
-dashboard are still planned; the CLI exposes the raw last-seen timestamps.
+its sensors are silent. The private dashboard exposes these timestamps and retained diagnostics. Automated 65-minute sensor alerts remain planned.
 
 ## Initial resource limits
 
@@ -353,8 +350,7 @@ TLS trust, upgrade/subprotocol, listener and publisher exchange, and
 revocation on loopback.
 
 Next: run that integration test with dependencies installed, connect the
-v2 gateway to a staged server, validate mixed sensor traffic, then design
-the invitation flow, administrative UI and public clients.
+v2 gateway to a staged server, validate mixed sensor traffic, test the administrative dashboard in the deployment environment, then develop public clients.
 
 References: [Node SQLite API](https://nodejs.org/api/sqlite.html),
 [ws documentation](https://github.com/websockets/ws).

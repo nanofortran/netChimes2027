@@ -1,13 +1,19 @@
 {
   "name": "netchimes-server-v2",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
-  "engines": {"node": ">=24"},
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "start": "node server.mjs",
     "admin": "node admin.mjs",
-    "test": "node --test"
+    "test": "node --test",
+    "admin:web": "node admin-web/main.mjs",
+    "admin:setup": "node admin-web/setup.mjs"
   },
-  "dependencies": {"ws": "^8.18.0"}
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
 }

@@ -1,13 +1,16 @@
 {
   "name": "netchimes-gateway-v2",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "engines": {"node": ">=22"},
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "start": "node gateway.mjs",
     "provision": "node provision.mjs",
-    "test": "node --test"
+    "test": "node --test",
+    "enroll": "node enroll.mjs"
   },
   "dependencies": {
     "rfm9x": "*",
