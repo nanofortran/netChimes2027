@@ -15,6 +15,9 @@ This repository documents the next generation of netChimes. The version 2.0 prot
 | [`clients/`](clients/) | ncClient implementations and examples for consuming the public event stream. |
 | [`gateways/`](gateways/) | LoRa receiver and authenticated gateway publishing implementations. |
 | [`servers/`](servers/) | Server implementations, registry, public subscriptions and administrative tooling. |
+| [`sensors/`](sensors/) | Embedded wind-chime sensor firmware, sensing, LoRa transmission and power management. |
+| [`hardware/`](hardware/) | Electrical schematics, PCB designs, bills of materials and prototype testing. |
+| [`fabrication/`](fabrication/) | Mechanical drawings, 3D-printable parts, enclosures and assembly instructions. |
 | [`docs/`](docs/) | Shared protocol specifications and design documentation. |
 
 The implementation directories are initially scaffolding. The existing network and the proposed v2 architecture remain distinct.
