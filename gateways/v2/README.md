@@ -33,6 +33,10 @@ It has **not yet been run on an actual Pi**. For the first bench test, keep
 the legacy gateway available and use a staged v2 server, not the existing
 public endpoint. Do not run both gateway applications against the same radio.
 
+See [gateway operator help](HELP.md) for service commands, enrollment,
+configuration and troubleshooting. It is installed with each release and
+can be viewed on the Pi using `less /opt/netchimes-gateway/current/HELP.md`.
+
 ### 1. Prepare the Pi
 
 Install system-wide Git, Node.js **22 or newer**, npm, build tools and Python
@@ -60,10 +64,11 @@ Clone the repository using your normal GitHub access, then:
 git clone https://github.com/nanofortran/netChimes2027.git
 cd netChimes2027/gateways/v2
 bash install.sh --check
-sudo bash install.sh --url wss://gateway.example.invalid:7777 --frequency 915
+sudo bash install.sh --url wss://gateway.example.invalid:7778 --frequency 915
 ```
 
-Replace the example URL with the actual **staged v2 WSS root endpoint** and
+Replace the example URL with the actual **staged v2 WSS root endpoint**
+(default test-server port 7778; use the port configured on your server) and
 confirm the appropriate RF frequency (915 MHz is an example for US hardware).
 The installer uses your invoking non-root account to install dependencies
 and run tests. It creates a dedicated system user `netchimes-gateway`,

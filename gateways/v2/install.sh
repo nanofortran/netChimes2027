@@ -15,13 +15,14 @@ usage(){
     cat <<'HELP'
 netChimes v2 gateway installer (experimental)
 First install:
-    sudo bash install.sh --url wss://YOUR_V2_SERVER:7777 --frequency 915
+    sudo bash install.sh --url wss://YOUR_V2_SERVER:7778 --frequency 915
 Upgrade / reinstall (keeps identity and configuration):
     sudo bash install.sh
 Preflight only (no changes):
     bash install.sh --check
 Enable the service only after its gateway identity has been enrolled:
     sudo systemctl enable --now netchimes-gateway.service
+Installed operator help: less /opt/netchimes-gateway/current/HELP.md
 HELP
 }
 while (($#)); do
@@ -43,7 +44,7 @@ for cmd in node npm systemctl runuser getent useradd usermod install flock; do
 done
 node -e 'if (Number(process.versions.node.split(".")[0])<22) process.exit(1)' || die 'Node.js 22 or newer must be installed system-wide (not only through nvm).'
 [[ -d /run/systemd/system ]] || die 'This machine is not running systemd.'
-for f in package.json gateway.mjs config.mjs provision.mjs enroll.mjs enrollment.mjs radio.mjs packets.mjs transport.mjs netchimes-gateway.service; do
+for f in HELP.md README.md package.json gateway.mjs config.mjs provision.mjs enroll.mjs enrollment.mjs radio.mjs packets.mjs transport.mjs netchimes-gateway.service; do
     [[ -f "$SOURCE/$f" && ! -L "$SOURCE/$f" ]] || die "Incomplete checkout: $f"
 done
 [[ -d "$SOURCE/test" && ! -L "$SOURCE/test" ]] || die 'Missing gateway tests.'
@@ -122,7 +123,7 @@ cleanup(){
 }
 trap cleanup EXIT
 # Only explicitly named source files, never local configs, node_modules or .git.
-for f in package.json gateway.mjs config.mjs provision.mjs enroll.mjs enrollment.mjs radio.mjs packets.mjs transport.mjs; do
+for f in HELP.md README.md package.json gateway.mjs config.mjs provision.mjs enroll.mjs enrollment.mjs radio.mjs packets.mjs transport.mjs; do
     install -m 0644 "$SOURCE/$f" "$stage/$f"
 done
 if [[ -f "$SOURCE/package-lock.json" && ! -L "$SOURCE/package-lock.json" ]]; then
@@ -163,5 +164,6 @@ published=1
 printf '\nGateway installed. Identity: %s (private; do not copy between Pis).\n' "$CONFIG"
 printf 'Release: %s\n' "$stage"
 printf 'The installer did not start, restart or enable the service.\n'
-printf 'First install: enroll this gateway using the README, then sudo systemctl enable --now %s.service\n' "$SERVICE"
+printf 'First install: enroll this gateway using HELP.md, then sudo systemctl enable --now %s.service\n' "$SERVICE"
 printf 'Upgrade: after verifying configuration, sudo systemctl restart %s.service\n' "$SERVICE"
+printf 'Operator help: %s/current/HELP.md\n' "$APP"
