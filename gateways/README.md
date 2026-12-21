@@ -8,6 +8,6 @@ Do not commit real gateway keys, credentials or deployment-specific private conf
 
 ## Implementations
 
-- [`legacy/`](legacy/) — recovered design notes; original gateway source import pending.
+- [`legacy/`](legacy/) — sanitized original Node.js LoRa-to-WebSocket gateway source.
 - New v2 implementation: pending.
 
