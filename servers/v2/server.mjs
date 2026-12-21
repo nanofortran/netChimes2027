@@ -1,0 +1,33 @@
+import fs from 'node:fs';
+import { Store } from './store.mjs';
+import { createNetwork } from './network.mjs';
+
+process.umask(0o077);
+let net, store, closing=false;
+function log(event){console.log(JSON.stringify({time:new Date().toISOString(),event}));}
+async function stop(code) {
+    if(closing)return;
+    closing=true;
+    try{await net?.close();}catch{}
+    try{store?.close();}catch{}
+    process.exit(code);
+}
+process.once('SIGINT',()=>void stop(0));
+process.once('SIGTERM',()=>void stop(0));
+async function main(){
+    const {NETCHIMES_DB,NETCHIMES_TLS_CERT,NETCHIMES_TLS_KEY}=process.env;
+    const host=process.env.NETCHIMES_HOST??'127.0.0.1';
+    const port=Number(process.env.NETCHIMES_PORT??'7777');
+    if(!NETCHIMES_DB||NETCHIMES_DB===':memory:'||!NETCHIMES_TLS_CERT||!NETCHIMES_TLS_KEY||
+        !Number.isInteger(port)||port<1||port>65535)throw new Error('Missing or invalid server settings.');
+    const secret=fs.lstatSync(NETCHIMES_TLS_KEY);
+    if(!secret.isFile()||(secret.mode&0o077)!==0||secret.uid!==process.getuid())
+        throw new Error('TLS private key must be a private regular file.');
+    const tls={cert:fs.readFileSync(NETCHIMES_TLS_CERT),key:fs.readFileSync(NETCHIMES_TLS_KEY)};
+    const {WebSocketServer}=await import('ws');
+    store=new Store(NETCHIMES_DB);
+    net=createNetwork(store,{WebSocketServer,tls,log});
+    net.server.on('error',()=>{log('server_error');void stop(1);});
+    net.server.listen(port,host,()=>log('server_started'));
+}
+main().catch(()=>{log('server_start_failed');void stop(1);});

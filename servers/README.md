@@ -11,5 +11,5 @@ Do not commit real server credentials, keys, production databases or private dep
 ## Implementations
 
 - [`legacy/`](legacy/) — sanitized archival copy of the original Spark/Particle-era server.
-- The v2 server implementation remains pending.
+- [`v2/`](v2/) — reference server v0.1.0: authenticated WSS, SQLite registry and histories, normalization, manifest and subscriptions, local administration; simulated tests pass, real WSS integration pending.
 
