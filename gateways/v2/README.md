@@ -26,7 +26,147 @@ gateway until the new server and gateway have been tested together.
 - Optionally append trusted driver RSSI/SNR as `r`. Discard any
   sensor-supplied radio metadata.
 
-## Install on the gateway
+## Install as a systemd service (experimental Raspberry Pi installer)
+
+The new installer targets Raspberry Pi OS / Debian-based Linux with systemd.
+It has **not yet been run on an actual Pi**. For the first bench test, keep
+the legacy gateway available and use a staged v2 server, not the existing
+public endpoint. Do not run both gateway applications against the same radio.
+
+### 1. Prepare the Pi
+
+Install system-wide Git, Node.js **22 or newer**, npm, build tools and Python
+for possible native npm builds. Check `node --version` and `npm --version`.
+A Node installation available only via nvm in your shell is not sufficient;
+the systemd service deliberately uses the system-wide executable.
+
+```sh
+sudo apt update
+sudo apt install git build-essential python3 ca-certificates
+```
+
+Enable SPI through `sudo raspi-config` → Interface Options → SPI and reboot
+if needed. Check for `/dev/spidev*`. The radio wiring, SPI/GPIO permissions,
+Pi model, native driver and operating system combination still require
+verification. See [Raspberry Pi configuration documentation](https://www.raspberrypi.com/documentation/computers/configuration.html).
+If the required GPIO/SPI groups are absent or the driver cannot access
+hardware, diagnose permissions rather than running the gateway as root.
+
+### 2. Install and provision
+
+Clone the repository using your normal GitHub access, then:
+
+```sh
+git clone https://github.com/nanofortran/netChimes2027.git
+cd netChimes2027/gateways/v2
+bash install.sh --check
+sudo bash install.sh --url wss://gateway.example.invalid:7777 --frequency 915
+```
+
+Replace the example URL with the actual **staged v2 WSS root endpoint** and
+confirm the appropriate RF frequency (915 MHz is an example for US hardware).
+The installer uses your invoking non-root account to install dependencies
+and run tests. It creates a dedicated system user `netchimes-gateway`,
+adds existing OS `spi` and `gpio` groups, and installs root-owned releases
+under `/opt/netchimes-gateway/releases/`. The selected release is
+`/opt/netchimes-gateway/current`. The persistent private configuration
+is `/var/lib/netchimes-gateway/gateway.local.json` (0600, service-owned,
+in a 0700 directory). The installer never copies a pre-existing config
+from the checkout, and never overwrites an already provisioned identity.
+Node/npm and OS prerequisites are not installed automatically.
+
+**The installer does not enable or start the service.** Enrollment and
+initial hardware testing remain explicit.
+
+### 3. Enroll the installed gateway
+
+For the first bench test, manual registration is the simplest alternative:
+display the enrollment record (only UUID and digest, never the bearer):
+
+```sh
+sudo -u netchimes-gateway /usr/bin/env node \
+  /opt/netchimes-gateway/current/provision.mjs \
+  --file /var/lib/netchimes-gateway/gateway.local.json --record
+```
+
+Register the UUID and digest in the administrator's Gateways → Manual
+registration form, or use the local server administration CLI. Transfer
+the record privately.
+
+Alternatively, generate a one-time invitation in the administrative
+interface, then save it on the Pi without echoing it or placing it in
+shell history:
+
+```sh
+sudo -u netchimes-gateway bash -c 'umask 077; IFS= read -rs -p "Invitation: " token; printf "\\n" >&2; printf "%s\\n" "$token" > /var/lib/netchimes-gateway/invitation.txt'
+sudo -u netchimes-gateway /usr/bin/env node \
+  /opt/netchimes-gateway/current/enroll.mjs \
+  --file /var/lib/netchimes-gateway/gateway.local.json \
+  --url https://enrollment.example.invalid:8444/enroll \
+  --invitation-file /var/lib/netchimes-gateway/invitation.txt \
+  --name "Test Pi" --site "Bench test"
+# Remove the invitation file only after successful enrollment.
+sudo -u netchimes-gateway rm /var/lib/netchimes-gateway/invitation.txt
+```
+
+Use your actual trusted HTTPS enrollment endpoint; it is distinct from WSS.
+No sensor enrollment is necessary.
+
+### 4. Test and enable the service
+
+Start it without enabling boot startup first:
+
+```sh
+sudo systemctl start netchimes-gateway.service
+sudo systemctl status netchimes-gateway.service
+sudo journalctl -u netchimes-gateway.service -f
+```
+
+Confirm the radio opens, the gateway connects using WSS, a wind packet
+arrives at the v2 server and a listener receives it. Check the admin
+diagnostics, verify heartbeat receipt and test reconnection. When satisfied:
+
+```sh
+sudo systemctl enable netchimes-gateway.service
+sudo reboot
+```
+
+After reboot check status and logs again. Verify that the registered
+gateway UUID is unchanged. The unit runs unprivileged, starts after
+network-online.target and restarts on failure with a 10-second delay.
+The gateway has its own WSS reconnect logic. To stop the test or return
+to the legacy gateway, use `sudo systemctl disable --now netchimes-gateway.service`.
+Do not delete the private configuration when stopping.
+
+### 5. Update without re-provisioning
+
+From the same checkout:
+
+```sh
+git pull
+cd gateways/v2
+sudo bash install.sh
+sudo systemctl restart netchimes-gateway.service
+```
+
+Run the commands from the repository root before changing into
+`gateways/v2`, or omit the second `cd` if already in that directory.
+Reinstallation with no flags keeps the identity, key, URL, frequency and
+other settings unchanged. The installer builds and tests a fresh release
+before switching the `current` symlink; it does not interrupt a running
+process. Restart explicitly only when ready. Previous release directories
+are retained for manual rollback and may be removed after a verified
+upgrade (never remove the selected release or the private state directory).
+If a manual/legacy gateway was separately provisioned, the installer does
+not automatically import that identity: coordinate migration before
+creating a new one. Never copy the same identity to multiple Pis.
+
+For tomorrow's test record the Pi model and OS, Node/npm versions, installed
+dependency versions, GPIO/SPI access, installer output, service status,
+connection and radio counters and reboot/reconnect behavior. Never share
+the gateway configuration, private keys or enrollment tokens.
+
+## Manual development installation
 
 Use a current maintained Node.js release (22 or newer), a compatible
 rfm9x installation and the appropriate LoRa radio attached to the Pi.

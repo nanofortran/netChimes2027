@@ -1,0 +1,30 @@
+[Unit]
+Description=netChimes v2 LoRa gateway
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/var/lib/netchimes-gateway/gateway.local.json
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=netchimes-gateway
+Group=netchimes-gateway
+WorkingDirectory=/opt/netchimes-gateway/current
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/env node /opt/netchimes-gateway/current/gateway.mjs --config /var/lib/netchimes-gateway/gateway.local.json
+Restart=on-failure
+RestartSec=10s
+TimeoutStopSec=15s
+UMask=0077
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=full
+PrivateTmp=yes
+# Do not hide /dev/spidev* or make GPIO sysfs read-only.
+# Access is granted through the device's OS-managed SPI/GPIO groups.
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
