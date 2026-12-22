@@ -162,6 +162,8 @@ The existing netChimes network and the proposed 2027 architecture should not be 
 
 ## Documentation
 
+- [First v2 bench-test checklist](docs/netChimes-v2-Bench-Test-Checklist.md): step-by-step Ubuntu server and Raspberry Pi gateway installation, enrollment, live event tests and recovery checks.
+
 - [Administrative web service](servers/v2/admin-web/README.md): setup, invitation workflow, registry and diagnostics.
 - [Gateway enrollment API](docs/gateway-enrollment.md): implementation supplement to protocol Draft 0.4.
 
