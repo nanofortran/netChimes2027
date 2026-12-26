@@ -6,12 +6,12 @@ const js=fs.readFileSync(new URL('../v2/assets/js/sketch.js',import.meta.url),'u
 const buf={id:'nrf52840:0123456789abcdef',latitude:42.8864,longitude:-78.8784};
 const other={id:'nrf52840:0123456789abcdf0',latitude:46.37,longitude:14.11};
 
-function mock(){
-    const sounds=[],circles=[],listeners={},views=[],bounds=[],worldFits=[],projections=[];
+function mock({failedSample=null,blocked=false}={}){
+    const sounds=[],circles=[],listeners={},views=[],bounds=[],worldFits=[],projections=[],loads=[],warnings=[];
     const elements={
         'map-frame':{clientWidth:1020,clientHeight:625},
         'connection-state':{textContent:'',dataset:{}},
-        'sound-toggle':{textContent:'',addEventListener:(e,fn)=>listeners[e]=fn,setAttribute(){}}
+        'sound-toggle':{textContent:'',addEventListener:(e,fn)=>listeners[e]=fn,setAttribute(k,v){this[k]=v;}}
     };
     let client,ctx,center={lat:15,lng:0},offset=0;
     const noop=()=>{};
@@ -27,12 +27,19 @@ function mock(){
         }
     };
     ctx=vm.createContext({
-        Howl:class {constructor(o){this.src=o.src[0];}play(){sounds.push(this.src);}},
-        Howler:{ctx:{state:'running'},mute:noop},
+        fetch:async url=>{loads.push(url);return {ok:url!==failedSample,status:404,arrayBuffer:async()=>url};},
+        console:{warn(...args){warnings.push(args);}},
         L:{map:()=>map,tileLayer:()=>({addTo:noop})},
         document:{getElementById:id=>elements[id]},
         ResizeObserver:class {observe(){}},
-        window:{addEventListener:noop},
+        window:{addEventListener:noop,AudioContext:class {
+            constructor(){this.state='suspended';this.destination={};}
+            async resume(){if(!blocked)this.state='running';}
+            addEventListener(kind,fn){listeners['audio-'+kind]=fn;}
+            createGain(){return {gain:{value:0},connect:noop};}
+            async decodeAudioData(url){return url;}
+            createBufferSource(){return {connect:noop,disconnect:noop,start(){sounds.push(this.buffer);},stop:noop};}
+        }},
         NetChimesV2:{NetChimesClient:class{constructor(opts){client=opts;}start(){}}},
         RGB:'rgb',width:0,height:0,
         createCanvas(w,h){ctx.width=w;ctx.height=h;return {parent(){}};},
@@ -41,7 +48,7 @@ function mock(){
         circle(...args){circles.push(args);}
     });
     vm.runInContext(js,ctx);vm.runInContext('setup()',ctx);
-    return {sounds,circles,listeners,views,bounds,worldFits,projections,elements,client,ctx,
+    return {sounds,circles,listeners,views,bounds,worldFits,projections,elements,client,ctx,loads,warnings,
         draw(){circles.length=0;vm.runInContext('draw()',ctx);},
         pan(lng,pixelOffset){center.lng=lng;offset=pixelOffset;}
     };
@@ -56,6 +63,8 @@ test('wind switches select all original samples and geolocate pulses; heartbeat 
     m.client.onWind({data:[buf.id,1]});
     assert.equal(m.sounds.length,0);
     await m.listeners.click();
+    assert.equal(m.loads.length,6);
+    assert.equal(m.elements['sound-toggle'].textContent,'Mute sound');
     for(let n=1;n<=6;n++)m.client.onWind({data:[buf.id,n]});
     assert.deepEqual(m.sounds,Array.from({length:6},(_,i)=>`./assets/audio/chime${i}.mp3`));
     m.client.onHeartbeat({data:[buf.id,null]});m.client.onSerendipity({});
@@ -79,18 +88,33 @@ test('wind switches select all original samples and geolocate pulses; heartbeat 
     await m.listeners.click();
     m.client.onWind({data:[other.id,3]});assert.equal(m.sounds.length,7);
 });
-test('unlocated sensors remain audible but are not placed at an invented location; local preview stays centered',async()=>{
+test('unlocated sensors remain audible but no map click creates a local event',async()=>{
     const m=mock();
     m.client.onManifest({sensors:[{id:buf.id},{...other,latitude:99}]});
     assert.equal(m.worldFits.length,1);assert.equal(m.views.length,0);
     await m.listeners.click();
     m.client.onWind({data:[buf.id,2]});m.draw();
     assert.equal(m.sounds.length,1);assert.equal(m.circles.length,0);
-    await m.listeners['map-click']();m.draw();
-    assert.deepEqual(m.circles[0].slice(0,2),[510,312.5]);
+    assert.equal(m.listeners['map-click'],undefined);
+    m.draw();assert.equal(m.circles.length,0);
+    assert.equal(m.sounds.length,1);
     m.elements['map-frame'].clientWidth=375;m.elements['map-frame'].clientHeight=500;
     vm.runInContext('resizeVisual()',m.ctx);m.draw();
-    assert.deepEqual(m.circles[0].slice(0,2),[187.5,250]);
+    assert.equal(m.circles.length,0);
     m.client.onManifest({sensors:[buf,other]});
     assert.equal(m.worldFits.length,1);assert.equal(m.bounds.length,0);
+});
+
+test('failed audio loading or blocked context never claims playback is enabled',async()=>{
+    for(const options of [{failedSample:'./assets/audio/chime2.mp3'},{blocked:true}]){
+        const m=mock(options);
+        await m.listeners.click();
+        assert.equal(m.elements['sound-toggle'].textContent,'Retry sound');
+        assert.equal(m.elements['sound-toggle']['aria-pressed'],'false');
+        assert.equal(m.warnings.length,1);
+        m.client.onManifest({sensors:[buf]});
+        m.client.onWind({data:[buf.id,1]});
+        m.draw();
+        assert.equal(m.sounds.length,0);assert.equal(m.circles.length,1);
+    }
 });
