@@ -9,6 +9,7 @@ const other={id:'nrf52840:0123456789abcdf0',latitude:46.37,longitude:14.11};
 function mock({failedSample=null,blocked=false,blockedAudible=false}={}){
     const sounds=[],circles=[],listeners={},views=[],bounds=[],worldFits=[],projections=[],loads=[],warnings=[],unlocks=[];
     let gesture=false,clock=0;
+    const settings={};
     const elements={
         'map-frame':{clientWidth:1020,clientHeight:625},
         'connection-state':{textContent:'',dataset:{}},
@@ -26,7 +27,7 @@ function mock({failedSample=null,blocked=false,blockedAudible=false}={}){
         on(kind,fn){listeners['map-'+kind]=fn;},invalidateSize(){},
         latLngToContainerPoint(point){
             projections.push([...point]);
-            return {x:point[1]+offset,y:point[0]+offset};
+            return {x:510+point[1]+offset,y:312+point[0]+offset};
         }
     };
     ctx=vm.createContext({
@@ -55,7 +56,7 @@ function mock({failedSample=null,blocked=false,blockedAudible=false}={}){
             marker:(point,options)=>{
                 const marker={point,options,events:{},content:null,
                     addTo(){markers.push(this);return this;},remove(){this.removed=true;},
-                    setLatLng(point){this.point=point;},
+                    setLatLng(point){this.point=point;this.repositions=(this.repositions||0)+1;},
                     bindTooltip(content){this.content=content;return this;},
                     setTooltipContent(content){this.content=content;},
                     on(name,fn){this.events[name]=fn;return this;},
@@ -69,11 +70,12 @@ function mock({failedSample=null,blocked=false,blockedAudible=false}={}){
         RGB:'rgb',width:0,height:0,
         createCanvas(w,h){ctx.width=w;ctx.height=h;return {parent(){}};},
         resizeCanvas(w,h){ctx.width=w;ctx.height=h;},
+        pixelDensity:n=>settings.density=n,frameRate:n=>settings.fps=n,
         colorMode:noop,clear:noop,fill:noop,stroke:noop,strokeWeight:noop,
         circle(...args){circles.push(args);}
     });
     vm.runInContext(js,ctx);vm.runInContext('setup()',ctx);
-    return {sounds,circles,listeners,views,bounds,worldFits,projections,elements,client,ctx,loads,warnings,unlocks,markers,latestRequests,
+    return {sounds,circles,listeners,views,bounds,worldFits,projections,elements,client,ctx,loads,warnings,unlocks,markers,latestRequests,settings,
         draw(){circles.length=0;vm.runInContext('draw()',ctx);},
         pan(lng,pixelOffset){center.lng=lng;offset=pixelOffset;listeners['map-move']?.();},
         advance(ms){clock+=ms;}
@@ -99,13 +101,13 @@ test('wind switches select all original samples and geolocate pulses; heartbeat 
     assert.equal(m.sounds.length,6);
     m.draw();
     assert.equal(m.circles.length,9); // seven wind rings + site ring and core
-    assert(m.circles.every(([x,y])=>x===buf.longitude&&y===buf.latitude));
+    assert(m.circles.every(([x,y])=>x===510+buf.longitude&&y===312+buf.latitude));
     // Map panning and wrapping keep the pulse anchored to its location.
     m.pan(281,10);m.draw();
-    assert(m.circles.every(([x,y])=>x===buf.longitude+360+10&&y===buf.latitude+10));
+    assert(m.circles.every(([x,y])=>x===510+buf.longitude+360+10&&y===312+buf.latitude+10));
     // Remote update takes effect without resetting the visitor's map view.
     m.client.onManifest({sensors:[{...buf,latitude:43,longitude:-79},other]});
-    m.draw();assert.deepEqual(m.projections.at(-1),[43,281]);
+    m.draw();assert(m.projections.some(p=>p[0]===43&&p[1]===281));
     assert.equal(m.worldFits.length,1);
     assert.equal(m.views.length,0);assert.equal(m.bounds.length,0);
     m.client.onWind({data:[other.id,2]});m.draw();
@@ -176,18 +178,18 @@ test('registered sites pulse even without wind, share exact coordinates, and fol
     m.client.onManifest({sensors:[buf,duplicate,other,{id:'nrf52840:0123456789abcdf2'}]});
     m.draw();
     assert.equal(m.circles.length,4);
-    assert.deepEqual(m.circles[0],[buf.longitude,buf.latitude,8]);
-    assert.deepEqual(m.circles[1],[buf.longitude,buf.latitude,8]);
-    assert.deepEqual(m.circles[2],[other.longitude,other.latitude,8]);
+    assert.deepEqual(m.circles[0],[510+buf.longitude,312+buf.latitude,8]);
+    assert.deepEqual(m.circles[2],[510+buf.longitude,312+buf.latitude,8]);
+    assert.deepEqual(m.circles[1],[510+other.longitude,312+other.latitude,8]);
     m.advance(1000);m.draw();
     assert.equal(m.circles[0][2],18);
-    assert.equal(m.circles[1][2],8);
+    assert.equal(m.circles[2][2],8);
     m.pan(281,10);m.draw();
-    assert.deepEqual(m.circles[0],[buf.longitude+360+10,buf.latitude+10,18]);
+    assert.deepEqual(m.circles[0],[510+buf.longitude+360+10,312+buf.latitude+10,18]);
     m.client.onManifest({sensors:[{...buf,latitude:43,longitude:-79},{id:other.id}]});
     m.draw();
     assert.equal(m.circles.length,2);
-    assert.deepEqual(m.circles[0],[291,53,18]);
+    assert.deepEqual(m.circles[0],[801,365,18]);
     m.client.onManifest({sensors:[{id:buf.id}]});
     m.draw();assert.equal(m.circles.length,0);
     assert.equal(m.sounds.length,0);
@@ -217,6 +219,7 @@ test('site hover fetches saved data, shows live updates, never plays saved wind,
     assert.equal(m.sounds.length,0);
     m.draw();assert.equal(m.circles.length,2);
     m.client.onWind({...wind,received_at:'2026-12-26T15:02:00Z'});
+    m.advance(200);m.draw();
     assert.match(content(),/Chime 3/);
     assert.equal(m.sounds.length,1);
     m.client.onStatus('retrying');
@@ -229,4 +232,53 @@ test('site hover fetches saved data, shows live updates, never plays saved wind,
     assert.deepEqual(Array.from(marker.point),[buf.latitude,buf.longitude+360]);
     m.client.onManifest({sensors:[other]});
     assert.equal(marker.removed,true);
+});
+
+test('wind burst has a bounded visual cost, without suppressing audio or refreshing the projection per ring',async()=>{
+    const m=mock();
+    assert.deepEqual(m.settings,{density:1,fps:30});
+    m.client.onManifest({sensors:[buf,{...buf,id:other.id}]});
+    await m.listeners.click();
+    for(let i=0;i<1000;i++)m.client.onWind({data:[i%2?buf.id:other.id,1+i%6]});
+    assert.equal(m.sounds.length,1000);
+    m.draw();
+    assert.equal(m.circles.length,10); // one site, at most eight wind rings
+    assert.equal(m.projections.length,1);
+    m.advance(1650);m.draw();
+    assert.equal(m.projections.length,1);
+    assert(m.circles.slice(2).every(([, ,diameter])=>diameter===100.5));
+    m.pan(0,10);m.draw();
+    assert.equal(m.projections.length,2);
+    assert.equal(m.markers[0].repositions,undefined); // normal pan is Leaflet's job
+    m.advance(1650);m.draw();
+    assert.equal(m.circles.length,2); // expire by wall time, not frame count
+    m.pan(0,2000);m.draw();assert.equal(m.circles.length,0);
+    m.client.onWind({data:[buf.id,2]});m.draw();
+    assert.equal(m.circles.length,0);assert.equal(m.sounds.length,1001);
+    m.pan(0,0);m.draw();assert.equal(m.circles.length,3);
+});
+
+test('global drawing budget limits many active sites',()=>{
+    const m=mock();
+    const sensors=Array.from({length:12},(_,i)=>({id:'sensor:'+i,latitude:20+i,longitude:10+i}));
+    m.client.onManifest({sensors});
+    for(const sensor of sensors)for(let i=0;i<20;i++)m.client.onWind({data:[sensor.id,1]});
+    m.draw();
+    assert.equal(m.circles.length,12*2+48);
+    assert.equal(m.projections.length,12);
+    m.advance(3500);m.draw();
+    assert.equal(m.circles.length,12*2);
+});
+
+test('popup coalesces incoming wind observations into at most five live refreshes per second',()=>{
+    const m=mock();
+    m.client.onStatus('live');m.client.onManifest({sensors:[buf]});
+    const marker=m.markers[0];marker.openTooltip();
+    m.latestRequests[0].callback([{sensor_id:buf.id,observation:null}]);
+    const before=marker.content;
+    for(let i=0;i<100;i++)m.client.onWind({type:'event',kind:'wind',
+        received_at:'2026-12-26T15:00:00Z',data:[buf.id,3,9.2+i,79,97.22,3.84]});
+    m.advance(199);m.draw();assert.equal(marker.content,before);
+    m.advance(1);m.draw();assert.notEqual(marker.content,before);
+    assert.match(JSON.stringify(marker.content),/108.2 °C/);
 });

@@ -60,6 +60,27 @@ error (browser console includes the reason). Earlier arrivals are not
 replayed when audio is enabled. Mute sound does not stop visual events
 or network reception.
 
+## Visual performance
+
+The wind animation uses a real-time 3.3-second lifetime, independent of
+the frame rate. It retains the newest eight rings at any one site (even
+when several sensors share those coordinates), with a global maximum of
+48 wind rings. Under heavy activity older visuals are retired first;
+the existing audio handler receives every live wind message, subject to
+its existing four-voice-per-sample playback policy.
+
+The canvas targets 30 fps at one pixel per CSS pixel, skips offscreen
+circles, and caches one projection per site until the map moves, zooms,
+resizes or the manifest changes. Leaflet handles normal marker movement;
+the transparent hover targets are reassigned only when their world copy
+changes. The pulsing site dots retain their two-second cycle, and open
+sensor popups coalesce live reading updates to five per second. Saved
+reading requests, network events and audio dispatch are unchanged.
+
+The tests exercise a 1,000-event burst, co-located sensors, global bounds,
+wall-clock expiry, map panning, viewport culling and popup updates. Actual
+GPU/CPU performance and motion smoothness require a browser test.
+
 ## Deploy (static HTML, no backend/build required)
 
 1. Preserve a backup of the current website document root.
