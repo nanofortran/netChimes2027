@@ -23,8 +23,8 @@ the visitor pans, zooms or resizes. Every reload fits the entire world
 to the map viewport regardless of sensor locations; manifest updates
 never reset the visitor's view. An
 unlocated sensor still sounds but does not draw a geographically
-misleading pulse. A map click remains a centered local random-chime
-preview, not a network observation.
+misleading pulse. Map clicks only interact with the map; they never
+generate an artificial chime or visual pulse.
 
 Set coordinates in the admin dashboard (**Sensors → Edit Metadata**).
 They are public: use approved approximate coordinates for private sites.
@@ -33,10 +33,12 @@ website must be updated for the location feature. The existing database
 is upgraded additively; back it up before restarting the services.
 
 The status indicator distinguishes a subscribed live connection from
-connecting/retrying. Enable sound by clicking the button or map, as
-browsers may require a visitor gesture before playback. Earlier arrivals
-are not replayed when audio is enabled. Mute sound does not stop visual
-events or network reception.
+connecting/retrying. Click **Enable sound** to unlock browser audio and load/decode the six
+original MP3 samples using Web Audio. The button changes to **Mute sound**
+only once audio is ready. **Retry sound** indicates a load or playback
+error (browser console includes the reason). Earlier arrivals are not
+replayed when audio is enabled. Mute sound does not stop visual events
+or network reception.
 
 ## Deploy (static HTML, no backend/build required)
 
@@ -46,8 +48,8 @@ events or network reception.
    structure intact; do not upload the entire Git repository as a site.
 3. Open the preview from an allowed test network. Expect **Live** after
    subscription; click **Enable sound**, trigger each switch on the
-   sensor and observe the matching color/sample at the configured sensor location. Try a heartbeat, local
-   map click, resize, reload and reconnect.
+   sensor and observe the matching color/sample at the configured sensor location. Try a heartbeat, map click (no sound or pulse),
+   resize, reload and reconnect.
 4. After successful tests, replace the public site files with the
    validated v2 files. Restore the legacy backup if needed.
 
@@ -75,7 +77,7 @@ Open http://localhost:8080 in a browser on an allowed test network.
 The automated tests exercise the real v2 server decoder against the
 browser client, subscription/reconnect behavior, all six original
 sample selections, silent heartbeat/serendipity, location changes,
-map reprojection and centered local previews using mocked browser libraries. Real CDN loads, the
+map reprojection, removal of local click previews, and audio unlock/load failure using mocked browser libraries. Real CDN loads, the
 deployed TLS/WebSocket, browser audio playback and physical RF inputs
-still require live testing. The original p5, Howler and Leaflet CDN
-versions and the Blinker font are retained; no new music is generated.
+still require live testing. The original p5 and Leaflet CDN versions and the Blinker font are retained;
+Web Audio replaces the Howler dependency. No new music is generated.
