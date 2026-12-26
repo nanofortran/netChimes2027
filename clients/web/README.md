@@ -34,8 +34,9 @@ is upgraded additively; back it up before restarting the services.
 
 The status indicator distinguishes a subscribed live connection from
 connecting/retrying. Click **Enable sound** to unlock browser audio and load/decode the six
-original MP3 samples using Web Audio. The button changes to **Mute sound**
-only once audio is ready. **Retry sound** indicates a load or playback
+original MP3 samples using the browser’s native HTML audio player. The button changes to **Mute sound**
+only once the media elements have initialized. Each switch has four
+reusable voices for overlapping strikes; priming is muted. **Retry sound** indicates a load or playback
 error (browser console includes the reason). Earlier arrivals are not
 replayed when audio is enabled. Mute sound does not stop visual events
 or network reception.
@@ -80,4 +81,5 @@ sample selections, silent heartbeat/serendipity, location changes,
 map reprojection, removal of local click previews, and audio unlock/load failure using mocked browser libraries. Real CDN loads, the
 deployed TLS/WebSocket, browser audio playback and physical RF inputs
 still require live testing. The original p5 and Leaflet CDN versions and the Blinker font are retained;
-Web Audio replaces the Howler dependency. No new music is generated.
+Native HTML audio playback avoids the silent Web Audio output observed on
+the bench-test browser, without adding a library dependency. No new music is generated.
