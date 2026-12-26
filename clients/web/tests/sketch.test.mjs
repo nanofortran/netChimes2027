@@ -7,7 +7,7 @@ const buf={id:'nrf52840:0123456789abcdef',latitude:42.8864,longitude:-78.8784};
 const other={id:'nrf52840:0123456789abcdf0',latitude:46.37,longitude:14.11};
 
 function mock(){
-    const sounds=[],circles=[],listeners={},views=[],bounds=[],projections=[];
+    const sounds=[],circles=[],listeners={},views=[],bounds=[],worldFits=[],projections=[];
     const elements={
         'map-frame':{clientWidth:1020,clientHeight:625},
         'connection-state':{textContent:'',dataset:{}},
@@ -17,6 +17,7 @@ function mock(){
     const noop=()=>{};
     const map={
         setView(point,zoom){views.push([point,zoom]);center={lat:point[0],lng:point[1]};return this;},
+        fitWorld(options){worldFits.push(options);center={lat:0,lng:0};return this;},
         fitBounds(points){bounds.push(points);return this;},
         getCenter(){return center;},
         on(kind,fn){listeners['map-'+kind]=fn;},invalidateSize(){},
@@ -40,7 +41,7 @@ function mock(){
         circle(...args){circles.push(args);}
     });
     vm.runInContext(js,ctx);vm.runInContext('setup()',ctx);
-    return {sounds,circles,listeners,views,bounds,projections,elements,client,ctx,
+    return {sounds,circles,listeners,views,bounds,worldFits,projections,elements,client,ctx,
         draw(){circles.length=0;vm.runInContext('draw()',ctx);},
         pan(lng,pixelOffset){center.lng=lng;offset=pixelOffset;}
     };
@@ -49,7 +50,9 @@ test('wind switches select all original samples and geolocate pulses; heartbeat 
     const m=mock();
     m.client.onStatus('live');m.client.onManifest({sensors:[buf]});
     assert.equal(m.elements['connection-state'].textContent,'Live · 1 sensor');
-    assert.deepEqual([...m.views.at(-1)[0]],[buf.latitude,buf.longitude]);
+    assert.equal(m.worldFits.length,1);
+    assert.equal(m.worldFits[0].animate,false);
+    assert.equal(m.views.length,0);
     m.client.onWind({data:[buf.id,1]});
     assert.equal(m.sounds.length,0);
     await m.listeners.click();
@@ -66,7 +69,8 @@ test('wind switches select all original samples and geolocate pulses; heartbeat 
     // Remote update takes effect without resetting the visitor's map view.
     m.client.onManifest({sensors:[{...buf,latitude:43,longitude:-79},other]});
     m.draw();assert.deepEqual(m.projections.at(-1),[43,281]);
-    assert.equal(m.views.length,2);assert.equal(m.bounds.length,0);
+    assert.equal(m.worldFits.length,1);
+    assert.equal(m.views.length,0);assert.equal(m.bounds.length,0);
     m.client.onWind({data:[other.id,2]});m.draw();
     assert(m.projections.some(p=>p[0]===other.latitude));
     // Removing a location hides existing pulses for that sensor.
@@ -78,7 +82,7 @@ test('wind switches select all original samples and geolocate pulses; heartbeat 
 test('unlocated sensors remain audible but are not placed at an invented location; local preview stays centered',async()=>{
     const m=mock();
     m.client.onManifest({sensors:[{id:buf.id},{...other,latitude:99}]});
-    assert.equal(m.views.length,1);
+    assert.equal(m.worldFits.length,1);assert.equal(m.views.length,0);
     await m.listeners.click();
     m.client.onWind({data:[buf.id,2]});m.draw();
     assert.equal(m.sounds.length,1);assert.equal(m.circles.length,0);
@@ -88,5 +92,5 @@ test('unlocated sensors remain audible but are not placed at an invented locatio
     vm.runInContext('resizeVisual()',m.ctx);m.draw();
     assert.deepEqual(m.circles[0].slice(0,2),[187.5,250]);
     m.client.onManifest({sensors:[buf,other]});
-    assert.equal(m.bounds.length,1);
+    assert.equal(m.worldFits.length,1);assert.equal(m.bounds.length,0);
 });

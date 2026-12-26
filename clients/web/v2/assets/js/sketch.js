@@ -7,7 +7,6 @@ const palette = [[100,0,0],[0,100,0],[0,50,100],
 const MAX_ICONS = 128;
 let icons = [];
 let locations = new Map();
-let initialViewSet = false;
 let map, canvas, client, resizeObserver;
 let ready = false, soundEnabled = false;
 let sensorCount = null, connectionStatus = 'connecting';
@@ -25,9 +24,10 @@ function showStatus(status) {
 
 function setup() {
     const frame = document.getElementById('map-frame');
-    // The first located sensor manifest frames the network; later updates
-    // do not interrupt visitors who are panning or zooming.
-    map = L.map('map',{zoomAnimation:false}).setView([15,0],2);
+    // Every page load starts with the entire world visible, independent
+    // of where sensors are installed. Fractional zoom fits the viewport.
+    map = L.map('map',{zoomAnimation:false,zoomSnap:0.25})
+        .fitWorld({animate:false,padding:[12,12]});
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{
         maxZoom:19, attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
     }).addTo(map);
@@ -96,12 +96,7 @@ function updateLocations(sensors) {
             locations.set(sensor.id,[latitude,longitude]);
         }
     }
-    if (!initialViewSet && locations.size) {
-        initialViewSet = true;
-        const points = [...locations.values()];
-        if (points.length === 1) map.setView(points[0],4,{animate:false});
-        else map.fitBounds(points,{padding:[35,35],maxZoom:4,animate:false});
-    }
+    // Manifest updates change coordinates only; never reset the map view.
 }
 function strike(switchNo,sensorId=null) {
     if (!ready || !Number.isInteger(switchNo) || switchNo < 1 || switchNo > 6) return;
