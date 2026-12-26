@@ -1,0 +1,21 @@
+[Unit]
+Description=netChimes v2 private database and configuration backup
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=/etc/netchimes-server-v2/server.env
+EnvironmentFile=/etc/netchimes-server-v2/admin.env
+ExecStart=/usr/bin/env node /opt/netchimes-server-v2/current/backup.mjs
+UMask=0077
+TimeoutStartSec=300
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/backups/netchimes-server-v2
+PrivateTmp=yes
+PrivateDevices=yes
+StandardOutput=journal
+StandardError=journal

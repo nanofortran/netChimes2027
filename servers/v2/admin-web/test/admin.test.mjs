@@ -125,3 +125,9 @@ test('real loopback HTTPS: login, CSRF, invitation, isolated enrollment listener
     assert.equal((await call(origin,'/api/logout',{},h)).status,200);
     assert.equal((await call(origin,'/api/overview',undefined,{cookie})).status,401);
 });
+
+test('administrator process refuses a non-loopback binding before opening listeners',()=>{
+    assert.throws(()=>execFileSync(process.execPath,[new URL('../main.mjs',import.meta.url).pathname],{
+        env:{...process.env,NETCHIMES_ADMIN_HOST:'0.0.0.0'},encoding:'utf8',stdio:['ignore','pipe','pipe']
+    }),error=>error.status===1&&error.stdout.includes('unsafe_admin_bind'));
+});

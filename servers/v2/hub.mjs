@@ -39,9 +39,10 @@ export class Hub {
         if(!writer||typeof writer.enqueue!=='function')throw new Error('Background persistence writer required.');
         this.store=store;this.writer=writer;this.log=log;this.now=now;this.wall=wall;
         this.clients=new Map();this.lastVersion=store.version();
+        this.stats={acceptedObservations:0,rejectedMessages:0,listenerCommands:0,slowConnections:0,deliveries:0};
     }
     attach(socket,role) {
-        const state={role:role.role,session:role.session,
+        const state={role:role.role,session:role.session,peerIP:role.peerIP,
             subscription:{sensors:new Set(),channels:new Set()},
             rate:new Bucket(role.role==='gateway'?40:10,role.role==='gateway'?80:20,this.now),
             serendipity:new Bucket(2,8,this.now),alive:true,violations:0};
@@ -79,7 +80,7 @@ export class Hub {
     send(socket,obj) {
         if(!this.clients.has(socket)||socket.readyState!==OPEN)return false;
         const text=JSON.stringify(obj), bytes=Buffer.byteLength(text);
-        if(bytes>MAX_OUT||socket.bufferedAmount+bytes>MAX_OUT){this.kill(socket);return false;}
+        if(bytes>MAX_OUT||socket.bufferedAmount+bytes>MAX_OUT){this.stats.slowConnections++;this.kill(socket);return false;}
         try {socket.send(text,{binary:false},err=>{if(err)this.kill(socket);});return true;}
         catch{this.kill(socket);return false;}
     }
@@ -91,7 +92,7 @@ export class Hub {
     }
     broadcast(event) {
         for(const [socket,state] of this.clients) {
-            if(state.role==='listener'&&matches(state.subscription,event))this.send(socket,event);
+            if(state.role==='listener'&&matches(state.subscription,event)&&this.send(socket,event))this.stats.deliveries++;
         }
     }
     flushManifest() {
@@ -136,12 +137,14 @@ export class Hub {
                 const normalized=this.store.resolveIngress(state.session,decoded);
                 // Live distribution is independent of storage. Authorization
                 // and normalization precede routing; disk writes never do.
+                this.stats.acceptedObservations++;
                 this.broadcast(publicEvent(normalized,receivedAt));
                 this.queueForStorage({kind:'observation',session:state.session,event:normalized,
                     raw:typeof data==='string'?data:Buffer.from(data).toString('utf8'),at:receivedAt});
             }else{
                 rid=requestId(value);
                 const cmd=parseControl(value,id=>this.store.knownSensor(id));
+                this.stats.listenerCommands++;
                 if(cmd.action==='manifest') {
                     const out=this.store.manifest();
                     if(cmd.id!==undefined)out.request_id=cmd.id;
@@ -154,6 +157,7 @@ export class Hub {
             }
             state.violations=0;
         }catch(e){
+            this.stats.rejectedMessages++;
             const code=e instanceof ProtocolError?e.code:'internal_error';
             if(code==='internal_error')this.log('database_or_protocol_failure');
             if(state.session){

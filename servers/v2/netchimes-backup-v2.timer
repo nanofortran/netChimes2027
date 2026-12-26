@@ -1,0 +1,11 @@
+[Unit]
+Description=netChimes v2 daily private backup
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=15m
+Unit=netchimes-backup-v2.service
+
+[Install]
+WantedBy=timers.target

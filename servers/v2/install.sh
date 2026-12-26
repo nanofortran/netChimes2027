@@ -44,15 +44,15 @@ openssl version >/dev/null || die 'OpenSSL is required for integration tests.'
 # Fixed paths only: never copy secrets, live databases, or local environment files.
 files=(
     HELP.md README.md package.json server.mjs admin.mjs hub.mjs network.mjs persistence.mjs
-    persistence-worker.mjs protocol.mjs schema.sql store.mjs
+    persistence-worker.mjs protocol.mjs schema.sql store.mjs backup.mjs certbot-deploy-hook.sh
     admin-web/admin-store.mjs admin-web/auth.mjs admin-web/http.mjs
     admin-web/main.mjs admin-web/setup.mjs
     admin-web/public/index.html admin-web/public/app.js admin-web/public/styles.css
     admin-web/test/admin.test.mjs
     test/hub.test.mjs test/network.test.mjs test/persistence.test.mjs
-    test/protocol.test.mjs test/store.test.mjs
+    test/protocol.test.mjs test/store.test.mjs test/backup.test.mjs
 )
-units=(netchimes-server-v2.service netchimes-admin-v2.service)
+units=(netchimes-server-v2.service netchimes-admin-v2.service netchimes-backup-v2.service netchimes-backup-v2.timer)
 for f in "${files[@]}" "${units[@]}" server.env.example admin.env.example; do
     [[ -f "$SOURCE/$f" && ! -L "$SOURCE/$f" ]] || die "Incomplete checkout: $f"
 done
@@ -80,6 +80,7 @@ root_dir(){
 root_dir "$APP" 0755
 root_dir "$APP/releases" 0755
 root_dir "$ETC" 0700
+root_dir /var/backups/netchimes-server-v2 0700
 exec 9>"$APP/.install.lock"
 flock -n 9 || die 'Another installation is in progress.'
 [[ ! -e "$APP/current" || -L "$APP/current" ]] || die 'Existing current path is not a symlink.'
@@ -207,3 +208,4 @@ printf '\nnetChimes v2 services installed, but not started or enabled.\n'
 printf 'Release: %s\nConfiguration: %s/{server,admin}.env\nPrivate state: %s\n' "$stage" "$ETC" "$STATE"
 printf 'Next: supply trusted TLS certificate/key files; review bindings and start each service explicitly.\n'
 printf 'Operator help: %s/current/HELP.md\n' "$APP"
+printf 'Optional daily backup timer installed but not enabled; see HELP.md.\n'

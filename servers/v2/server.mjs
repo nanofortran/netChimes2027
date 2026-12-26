@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { Store } from './store.mjs';
 import { BackgroundWriter } from './persistence.mjs';
-import { createNetwork } from './network.mjs';
+import { createNetwork, networkLimits } from './network.mjs';
 
 process.umask(0o077);
 let net, store, writer, reporting, closing=false;
@@ -19,6 +19,7 @@ process.once('SIGINT',()=>void stop(0));
 process.once('SIGTERM',()=>void stop(0));
 async function main(){
     const {NETCHIMES_DB,NETCHIMES_TLS_CERT,NETCHIMES_TLS_KEY}=process.env;
+    const limits=networkLimits(process.env);
     const host=process.env.NETCHIMES_HOST??'127.0.0.1';
     const port=Number(process.env.NETCHIMES_PORT??'7777');
     if(!NETCHIMES_DB||NETCHIMES_DB===':memory:'||!NETCHIMES_TLS_CERT||!NETCHIMES_TLS_KEY||
@@ -31,9 +32,13 @@ async function main(){
     writer=new BackgroundWriter(NETCHIMES_DB,{log});
     await writer.start();
     store=new Store(NETCHIMES_DB,{readOnly:true});
-    net=createNetwork(store,{WebSocketServer,tls,writer,log});
-    reporting=setInterval(()=>log('persistence_status',writer.snapshot()),60000);
+    net=createNetwork(store,{WebSocketServer,tls,writer,log,limits});
+    reporting=setInterval(()=>{
+        log('persistence_status',writer.snapshot());
+        const mem=process.memoryUsage();
+        log('network_status',{...net.snapshot(),rssBytes:mem.rss,heapUsedBytes:mem.heapUsed});
+    },60000);
     net.server.on('error',()=>{log('server_error');void stop(1);});
-    net.server.listen(port,host,()=>log('server_started'));
+    net.server.listen(port,host,()=>log('server_started',{limits}));
 }
 main().catch(()=>{log('server_start_failed');void stop(1);});

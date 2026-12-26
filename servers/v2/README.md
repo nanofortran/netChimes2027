@@ -4,7 +4,7 @@ Reference implementation of [netChimes Protocol v2.0 Draft 0.4](../../docs/netCh
 and companion to [gateway v2](../../gateways/v2/). The legacy server
 remains in [servers/legacy](../legacy/).
 
-**Status:** staged near-real-time implementation; SQLite, worker-thread and simulated transport
+**Status:** staged near-real-time implementation with launch hardening; SQLite, worker-thread and simulated transport
 tests pass. Real TLS/WebSocket integration is included as a test but was
 not executed in the development environment because ws was unavailable.
 No live netChimes service has been modified or deployed. Do not expose the
@@ -590,3 +590,26 @@ v2 gateway to a staged server, validate mixed sensor traffic, test the administr
 
 References: [Node SQLite API](https://nodejs.org/api/sqlite.html),
 [ws documentation](https://github.com/websockets/ws).
+
+## Production-readiness additions
+
+The public listener pool is bounded separately from the authenticated
+gateway reserve (448 listener slots and at least 64 gateway slots with
+the 512 default total). A 32-listener per-IP cap, independently bounded
+listener/gateway-header upgrade rate buckets, and TLS/HTTP pre-upgrade
+timeouts supplement the existing message rate and output limits. A valid
+gateway reconnect replaces its prior connection even at capacity. These
+are application controls, not a guarantee against transport-level floods.
+The administrative process refuses a non-loopback HTTPS binding.
+
+Aggregate connection, admission and event counters are written to the
+journal once per minute along with memory and persistence statistics.
+The installer includes opt-in systemd daily online backups and a
+Certbot deploy helper for refreshing the default TLS copies. See [HELP.md](HELP.md)
+for configuration, maintenance commands, and public-launch checks. These
+additions do not enable services, expose ports, change keys, move the
+database, or alter the client/gateway protocol automatically. The backup
+uses the shared SQLite database, not a raw copy of a running WAL database.
+The production TLS integration test is required on the target installation;
+the staged environment cannot verify the real public endpoint or systemd
+certificate deployment.

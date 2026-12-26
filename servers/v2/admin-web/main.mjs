@@ -20,6 +20,9 @@ async function stop(code){
 process.once('SIGINT',()=>void stop(0));process.once('SIGTERM',()=>void stop(0));
 try{
     const env=process.env;
+    const adminHost=env.NETCHIMES_ADMIN_HOST??'127.0.0.1';
+    // A public admin bind is never permitted; use an SSH tunnel.
+    if(!['127.0.0.1','::1'].includes(adminHost)){log('unsafe_admin_bind');throw Error();}
     if(!env.NETCHIMES_DB||env.NETCHIMES_DB===':memory:'||!env.NETCHIMES_ADMIN_AUTH||!env.NETCHIMES_ADMIN_ORIGIN)throw Error();
     const auth=loadAuth(env.NETCHIMES_ADMIN_AUTH);
     const adminTls=tls(env.NETCHIMES_ADMIN_TLS_CERT,env.NETCHIMES_ADMIN_TLS_KEY);
@@ -27,7 +30,7 @@ try{
     const admin=createHttps(adminTls,createAdminHandler(store,{auth,origin:env.NETCHIMES_ADMIN_ORIGIN}));
     servers.push(admin);
     admin.on('error',()=>{log('admin_listener_failed');void stop(1);});
-    admin.listen(port(env.NETCHIMES_ADMIN_PORT,8443),env.NETCHIMES_ADMIN_HOST??'127.0.0.1',()=>log('admin_listener_started'));
+    admin.listen(port(env.NETCHIMES_ADMIN_PORT,8443),adminHost,()=>log('admin_listener_started'));
     if(env.NETCHIMES_ENROLL_PORT){
         const enrollTls=tls(env.NETCHIMES_ENROLL_TLS_CERT,env.NETCHIMES_ENROLL_TLS_KEY);
         const enrollment=createHttps(enrollTls,createEnrollmentHandler(store));

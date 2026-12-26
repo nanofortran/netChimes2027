@@ -161,3 +161,119 @@ files separately. A code rollback does not reverse a database migration.
 
 No live deployment, hardware integration, sustained load or end-to-end
 latency testing has yet established production readiness.
+
+## Public-launch hardening and operations
+
+Do not open a new port or enable a service until the staged tests pass.
+The operator still controls all firewall rules and service enablement.
+
+- Anonymous clients can request the manifest and subscribe only. Valid
+  gateway credentials are still required for publishing. LoRa sensor IDs
+  are identifiers, not cryptographic proof of authenticity.
+- The WSS process reserves 64 of 512 application connection slots for
+  gateways, limits anonymous listeners to 32 connections per source IP,
+  and separately throttles anonymous and gateway-header upgrade attempts.
+  A gateway can replace its own connection at full capacity.
+- Override all three limits in server.env if needed:
+  `NETCHIMES_MAX_CONNECTIONS=512`, `NETCHIMES_GATEWAY_RESERVE=64`,
+  `NETCHIMES_LISTENERS_PER_IP=32`. The anonymous total is at most
+  max minus reserve. Gateways can also use otherwise vacant slots.
+  Limits apply to the directly connected peer, not forwarded headers;
+  review them before deploying a reverse proxy (or for large shared NATs).
+  Rate limits and a bounded transport pool are not DDoS protection.
+- The administrative HTTPS listener now refuses non-loopback bindings.
+  Keep `NETCHIMES_ADMIN_HOST=127.0.0.1` (or `::1`) and use the
+  SSH tunnel. Leave optional enrollment disabled when not needed.
+- Every minute the event server logs aggregate `network_status` and
+  `persistence_status`. It does not dump peer addresses or credentials.
+
+```sh
+sudo ss -ltnp | grep -E ':(7777|7778|8443|8444)\b'
+sudo ufw status numbered
+sudo journalctl -u netchimes-server-v2 -n 50 --no-pager
+```
+
+### Private automated backups
+
+The installer adds a disabled daily backup timer. After installing, verify
+that server.env and admin.env both refer to the same SQLite database.
+Test the backup explicitly before enabling its timer:
+
+```sh
+sudo systemctl start netchimes-backup-v2.service
+sudo journalctl -u netchimes-backup-v2.service -n 20 --no-pager
+sudo ls -ld /var/backups/netchimes-server-v2/backup-*
+sudo systemctl enable --now netchimes-backup-v2.timer
+sudo systemctl list-timers netchimes-backup-v2.timer
+```
+
+The timer takes an online SQLite snapshot, checks database integrity, copies
+the root environment files, admin authentication file and configured TLS
+certificate/key files, and retains the 14 latest completed generations.
+Backup directories are 0700 and files 0600, owned by root. The optional
+enrollment certificate is included if enabled. Private material must
+never be committed to Git. These are on-host backups: keep an encrypted
+off-host copy and periodically test restoration separately. On restoration,
+do not overwrite a live database; stop both netChimes services and verify
+ownership/permissions before starting them again. Gateway identity files
+remain on their respective Pis and require separate secure backups.
+
+### Certificate renewal
+
+Certbot renewal alone does not refresh copied TLS files in these services.
+The installer includes an **optional** deploy helper. It is designed for
+the default server-cert.pem/server-key.pem and admin-cert.pem/admin-key.pem
+paths and one trusted certificate covering both listeners. It refuses
+custom paths or an enabled enrollment listener rather than guessing.
+
+First check both environment files use the default paths, the certificate
+name is correct, and `sudo certbot renew --dry-run` succeeds. In a
+maintenance window create a root-owned executable wrapper using
+`sudoedit /etc/letsencrypt/renewal-hooks/deploy/netchimes-v2`:
+
+```bash
+#!/bin/sh
+exec /bin/bash /opt/netchimes-server-v2/current/certbot-deploy-hook.sh mediatedspaces.net
+```
+
+Substitute the actual DNS/certificate name if different. Then:
+
+```sh
+sudo chown root:root /etc/letsencrypt/renewal-hooks/deploy/netchimes-v2
+sudo chmod 0755 /etc/letsencrypt/renewal-hooks/deploy/netchimes-v2
+```
+
+The hook acts only on a matching successfully issued certificate, validates
+the trusted chain, hostname, expiry and key match, stages service-owned
+0600 copies and restarts only active netChimes services. A restart briefly
+interrupts the stream and clears admin sessions. Test the hook deliberately
+with the current valid certificate in a maintenance window; ordinary
+Certbot dry runs do not exercise deployment by default. Do not change
+certificate permissions in /etc/letsencrypt or disable TLS validation.
+
+### Public access
+
+After backing up, upgrading, restarting, and checking that gateway and
+listener tests succeed, enable the existing server services for reboot:
+
+```sh
+sudo systemctl enable netchimes-server-v2 netchimes-admin-v2
+```
+
+On each Pi enable its gateway service when tested. Verify independently
+that admin port 8443 and optional enrollment port 8444 are not externally
+reachable. After the staged release is verified, the operator may open
+only the v2 public TLS WebSocket port:
+
+```sh
+sudo ufw allow 7778/tcp
+sudo ufw status numbered
+```
+
+Do not alter SSH or unrelated website/legacy firewall rules blindly.
+Test public listening from a cellular connection or other independent
+network without the bench-test hosts-file override; test anonymous
+publishing rejection, invalid keys, gateway reconnection, and service
+recovery before announcing the launch. To pause a public launch, remove
+the public allow rule and restore the previous trusted-source allow rule
+if needed. Keep the admin listener private throughout.
