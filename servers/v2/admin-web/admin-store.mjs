@@ -119,7 +119,18 @@ export class AdminStore extends Store {
             return {gateway_id,already_enrolled:false};
         });
     }
-    sensorSet(record){this.tx(()=>{this.registerSensor(record);this.audit('sensor_set',record.id);});}
+    sensorSet(record){
+        const {id,name,hardware_revision,firmware_version,latitude,longitude}=record;
+        if(!validSensorId(id))throw new AdminError('invalid_sensor_id');
+        if(!text(name))throw new AdminError('invalid_sensor_name');
+        if(hardware_revision!==undefined&&!optional(hardware_revision))throw new AdminError('invalid_hardware_revision');
+        if(firmware_version!==undefined&&!optional(firmware_version))throw new AdminError('invalid_firmware_version');
+        if((latitude!==undefined||longitude!==undefined)&&!((latitude===null&&longitude===null)||
+            (Number.isFinite(latitude)&&latitude>=-90&&latitude<=90&&
+             Number.isFinite(longitude)&&longitude>=-180&&longitude<=180)))
+            throw new AdminError('invalid_sensor_coordinates');
+        this.tx(()=>{this.registerSensor(record);this.audit('sensor_set',record.id);});
+    }
     aliasAdd(record){this.tx(()=>{this.registerAlias(record);this.audit('alias_add',record.sensor_id);});}
     aliases(){return this.all('SELECT gateway_id,legacy_group AS "group",legacy_sensor AS sensor_number,sensor_id,decoder_profile AS profile FROM legacy_sensor_aliases ORDER BY gateway_id,legacy_group,legacy_sensor');}
     collectionSet(record){this.tx(()=>{this.setCollection(record);this.audit('collection_set',record.id);});}
