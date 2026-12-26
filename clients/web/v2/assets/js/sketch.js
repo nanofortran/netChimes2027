@@ -1,8 +1,9 @@
 // Existing netChimes map, six chime samples and expanding-circle visual.
 // Public v2 events use switch numbers 1–6, unlike the original 0–5 samples.
 const sampleURLs = Array.from({length:6}, (_, i) => `./assets/audio/chime${i}.mp3`);
-let audioContext, audioGain, buffers, soundStarting = false;
-const activeSources = new Set();
+// Use the browser's native MP3 media output instead of Web Audio.
+const VOICES_PER_SAMPLE = 4;
+let audioBank = null, soundStarting = false, soundGeneration = 0;
 const palette = [[100,0,0],[0,100,0],[0,50,100],
     [100,50,0],[0,100,50],[50,100,0]];
 const MAX_ICONS = 128;
@@ -42,10 +43,8 @@ function setup() {
     document.getElementById('sound-toggle').addEventListener('click',async () => {
         if (soundEnabled) {
             soundEnabled = false;
-            audioGain.gain.value = 0;
-            for (const source of activeSources) {
-                try { source.stop(); } catch {}
-            }
+            soundGeneration++;
+            stopAudio();
             updateSoundLabel();
         } else {
             await enableSound();
@@ -68,6 +67,21 @@ function setup() {
     client.start();
 }
 
+function stopAudio() {
+    for (const voice of (audioBank || []).flat()) {
+        voice.muted = true;
+        voice.pause();
+        try { voice.currentTime = 0; } catch {}
+    }
+}
+function makeAudioBank() {
+    return sampleURLs.map(url => Array.from({length:VOICES_PER_SAMPLE}, () => {
+        const voice = new Audio(url);
+        voice.preload = 'auto';
+        voice.muted = true;
+        return voice;
+    }));
+}
 async function enableSound() {
     if (soundEnabled || soundStarting) return;
     const button = document.getElementById('sound-toggle');
@@ -75,37 +89,27 @@ async function enableSound() {
     button.disabled = true;
     button.textContent = 'Loading sound…';
     try {
-        // Construct and resume the context directly inside the visitor's
-        // gesture, before doing any asynchronous network/decode work.
-        if (!audioContext) {
-            const Audio = window.AudioContext || window.webkitAudioContext;
-            if (!Audio) throw Error('Web Audio is unavailable');
-            audioContext = new Audio();
-            audioGain = audioContext.createGain();
-            audioGain.gain.value = 0;
-            audioGain.connect(audioContext.destination);
-            audioContext.addEventListener('statechange', () => {
-                if (soundEnabled && audioContext.state !== 'running') {
-                    soundEnabled = false;
-                    audioGain.gain.value = 0;
-                    updateSoundLabel('Resume sound');
-                }
-            });
-        }
-        if (audioContext.state !== 'running') await audioContext.resume();
-        if (audioContext.state !== 'running') throw Error('Audio context did not resume');
-        if (!buffers) buffers = await Promise.all(sampleURLs.map(async url => {
-            const response = await fetch(url);
-            if (!response.ok) throw Error(`Audio sample failed to load: ${url} (${response.status})`);
-            return audioContext.decodeAudioData(await response.arrayBuffer());
+        if (!audioBank) audioBank = makeAudioBank();
+        // Start each media element directly in this user gesture. Muted
+        // priming never produces an artificial chime, and lets browsers
+        // with per-element autoplay policies initialize the media voices.
+        const outcomes = await Promise.allSettled(audioBank.flat().map(async voice => {
+            voice.muted = true;
+            await voice.play();
+            voice.pause();
+            voice.currentTime = 0;
         }));
-        if (audioContext.state !== 'running') throw Error('Audio context stopped while loading');
-        audioGain.gain.value = 1;
+        const failure = outcomes.find(result => result.status === 'rejected');
+        if (failure) throw failure.reason;
+        for (const voice of audioBank.flat()) voice.muted = false;
+        soundGeneration++;
         soundEnabled = true;
         updateSoundLabel();
     } catch (error) {
         soundEnabled = false;
-        if (audioGain) audioGain.gain.value = 0;
+        stopAudio();
+        // Recreate media elements on retry in case a load failed.
+        audioBank = null;
         console.warn('netChimes sound:', error);
         updateSoundLabel('Retry sound');
     } finally {
@@ -119,28 +123,28 @@ function updateSoundLabel(offLabel='Enable sound') {
     button.setAttribute('aria-pressed',String(soundEnabled));
 }
 function playSample(index) {
-    if (!soundEnabled || !buffers || audioContext.state !== 'running') return;
-    // Bound simultaneous voices; overlapping live observations remain polyphonic.
-    if (activeSources.size >= 64) {
-        const oldest = activeSources.values().next().value;
-        activeSources.delete(oldest);
-        try { oldest.stop(); } catch {}
-    }
-    let source;
-    try {
-        source = audioContext.createBufferSource();
-        source.buffer = buffers[index];
-        source.connect(audioGain);
-        source.onended = () => {activeSources.delete(source);source.disconnect();};
-        activeSources.add(source);
-        source.start();
-    } catch (error) {
-        if (source) {activeSources.delete(source);source.disconnect();}
+    if (!soundEnabled || !audioBank || !audioBank[index]) return;
+    const voices = audioBank[index];
+    // Preserve overlapping chimes within a bounded four-voice pool.
+    // If saturated, replace the oldest voice of that sample.
+    const free = voices.findIndex(voice => voice.paused || voice.ended);
+    const voice = voices.splice(free < 0 ? 0 : free,1)[0];
+    voices.push(voice);
+    const generation = soundGeneration;
+    const failed = error => {
+        if (generation !== soundGeneration || error?.name === 'AbortError') return;
         console.warn('netChimes playback:', error);
+        soundGeneration++;
         soundEnabled = false;
-        audioGain.gain.value = 0;
+        stopAudio();
         updateSoundLabel('Retry sound');
-    }
+    };
+    try {
+        voice.pause();
+        voice.currentTime = 0;
+        voice.muted = false;
+        Promise.resolve(voice.play()).catch(failed);
+    } catch (error) { failed(error); }
 }
 function updateLocations(sensors) {
     locations = new Map();
