@@ -6,7 +6,7 @@ const js=fs.readFileSync(new URL('../v2/assets/js/sketch.js',import.meta.url),'u
 const buf={id:'nrf52840:0123456789abcdef',latitude:42.8864,longitude:-78.8784};
 const other={id:'nrf52840:0123456789abcdf0',latitude:46.37,longitude:14.11};
 
-function mock({failedSample=null,blocked=false}={}){
+function mock({failedSample=null,blocked=false,blockedAudible=false}={}){
     const sounds=[],circles=[],listeners={},views=[],bounds=[],worldFits=[],projections=[],loads=[],warnings=[];
     const elements={
         'map-frame':{clientWidth:1020,clientHeight:625},
@@ -27,19 +27,20 @@ function mock({failedSample=null,blocked=false}={}){
         }
     };
     ctx=vm.createContext({
-        fetch:async url=>{loads.push(url);return {ok:url!==failedSample,status:404,arrayBuffer:async()=>url};},
+        Audio:class {
+            constructor(url){this.src=url;this.paused=true;this.ended=false;this.muted=true;loads.push(url);}
+            pause(){this.paused=true;}
+            async play(){
+                if(this.src===failedSample||blocked||(!this.muted&&blockedAudible))throw Error('Playback blocked');
+                this.paused=false;
+                if(!this.muted)sounds.push(this.src);
+            }
+        },
         console:{warn(...args){warnings.push(args);}},
         L:{map:()=>map,tileLayer:()=>({addTo:noop})},
         document:{getElementById:id=>elements[id]},
         ResizeObserver:class {observe(){}},
-        window:{addEventListener:noop,AudioContext:class {
-            constructor(){this.state='suspended';this.destination={};}
-            async resume(){if(!blocked)this.state='running';}
-            addEventListener(kind,fn){listeners['audio-'+kind]=fn;}
-            createGain(){return {gain:{value:0},connect:noop};}
-            async decodeAudioData(url){return url;}
-            createBufferSource(){return {connect:noop,disconnect:noop,start(){sounds.push(this.buffer);},stop:noop};}
-        }},
+        window:{addEventListener:noop},
         NetChimesV2:{NetChimesClient:class{constructor(opts){client=opts;}start(){}}},
         RGB:'rgb',width:0,height:0,
         createCanvas(w,h){ctx.width=w;ctx.height=h;return {parent(){}};},
@@ -63,7 +64,8 @@ test('wind switches select all original samples and geolocate pulses; heartbeat 
     m.client.onWind({data:[buf.id,1]});
     assert.equal(m.sounds.length,0);
     await m.listeners.click();
-    assert.equal(m.loads.length,6);
+    assert.equal(m.loads.length,24);
+    assert.equal(m.sounds.length,0); // silent priming
     assert.equal(m.elements['sound-toggle'].textContent,'Mute sound');
     for(let n=1;n<=6;n++)m.client.onWind({data:[buf.id,n]});
     assert.deepEqual(m.sounds,Array.from({length:6},(_,i)=>`./assets/audio/chime${i}.mp3`));
@@ -105,7 +107,7 @@ test('unlocated sensors remain audible but no map click creates a local event',a
     assert.equal(m.worldFits.length,1);assert.equal(m.bounds.length,0);
 });
 
-test('failed audio loading or blocked context never claims playback is enabled',async()=>{
+test('failed audio loading or blocked media playback never claims playback is enabled',async()=>{
     for(const options of [{failedSample:'./assets/audio/chime2.mp3'},{blocked:true}]){
         const m=mock(options);
         await m.listeners.click();
@@ -117,4 +119,16 @@ test('failed audio loading or blocked context never claims playback is enabled',
         m.draw();
         assert.equal(m.sounds.length,0);assert.equal(m.circles.length,1);
     }
+});
+
+test('audible playback denial is reported without stopping the live visual',async()=>{
+    const m=mock({blockedAudible:true});
+    m.client.onManifest({sensors:[buf]});
+    await m.listeners.click();
+    m.client.onWind({data:[buf.id,1]});
+    await new Promise(resolve=>setImmediate(resolve));
+    m.draw();
+    assert.equal(m.warnings.length,1);
+    assert.equal(m.elements['sound-toggle'].textContent,'Retry sound');
+    assert.equal(m.circles.length,1);
 });
