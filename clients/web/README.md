@@ -25,10 +25,14 @@ Sensors sharing exactly the same location share one idle marker. These
 markers denote configured sites, not sensor liveness. Hover or tap a
 site marker to inspect the most recently saved temperature (°C),
 relative humidity (%), light (lux), battery voltage (V), event type,
-and server receipt time (visitor's local time). The popup updates on
-live wind/heartbeat events without replaying the saved observation.
-For co-located sensors, up to 16 readings are displayed in one popup,
-with an explicit count if more sensors share the site. An older or
+and server receipt time (visitor's local time). Readings appear as a
+small 12px line immediately beneath the map, not over it. Hover or focus
+shows the line; leaving clears it, and a click/tap pins it until a
+map-background click (or Escape). The data strip updates on live
+wind/heartbeat events without replaying the saved observation.
+For co-located sensors, up to 16 readings share the horizontally
+scrollable strip, with an explicit count if more sensors share the site.
+On narrow screens the readings wrap within a bounded-height strip. An older or
 unavailable server is handled without interrupting live listening.
 The feature requires the server's new read-only `latest` request;
 upgrade the server before deploying the site. No new ports, schema,
@@ -74,11 +78,11 @@ circles, and caches one projection per site until the map moves, zooms,
 resizes or the manifest changes. Leaflet handles normal marker movement;
 the transparent hover targets are reassigned only when their world copy
 changes. The pulsing site dots retain their two-second cycle, and open
-sensor popups coalesce live reading updates to five per second. Saved
+sensor reading strips coalesce live reading updates to five per second. Saved
 reading requests, network events and audio dispatch are unchanged.
 
 The tests exercise a 1,000-event burst, co-located sensors, global bounds,
-wall-clock expiry, map panning, viewport culling and popup updates. Actual
+wall-clock expiry, map panning, viewport culling and reading strip updates. Actual
 GPU/CPU performance and motion smoothness require a browser test.
 
 ## Deploy (static HTML, no backend/build required)

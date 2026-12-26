@@ -13,6 +13,7 @@ function mock({failedSample=null,blocked=false,blockedAudible=false}={}){
     const elements={
         'map-frame':{clientWidth:1020,clientHeight:625},
         'connection-state':{textContent:'',dataset:{}},
+        'sensor-readings':{children:[],scrollLeft:0,replaceChildren(...nodes){this.children=nodes;}},
         'sound-toggle':{textContent:'',addEventListener:(e,fn)=>listeners[e]=(...args)=>{gesture=true;try{return fn(...args);}finally{gesture=false;}},setAttribute(k,v){this[k]=v;}}
     };
     const markers=[],latestRequests=[];
@@ -54,13 +55,14 @@ function mock({failedSample=null,blocked=false,blockedAudible=false}={}){
         performance:{now:()=>clock},
         L:{map:()=>map,tileLayer:()=>({addTo:noop}),divIcon:opts=>opts,
             marker:(point,options)=>{
-                const marker={point,options,events:{},content:null,
+                const target={events:{},attributes:{},setAttribute(k,v){this.attributes[k]=v;},
+                    addEventListener(k,fn){this.events[k]=fn;}};
+                const marker={point,options,events:{},target,
                     addTo(){markers.push(this);return this;},remove(){this.removed=true;},
                     setLatLng(point){this.point=point;this.repositions=(this.repositions||0)+1;},
-                    bindTooltip(content){this.content=content;return this;},
-                    setTooltipContent(content){this.content=content;},
+                    getElement(){return target;},
                     on(name,fn){this.events[name]=fn;return this;},
-                    openTooltip(){this.events.tooltipopen();}};
+                    hover(){this.events.mouseover();},leave(){this.events.mouseout();},tap(){this.events.click();}};
                 return marker;
             }},
         document:{getElementById:id=>elements[id],createElement:node},
@@ -125,7 +127,7 @@ test('unlocated sensors remain audible but no map click creates a local event',a
     await m.listeners.click();
     m.client.onWind({data:[buf.id,2]});m.draw();
     assert.equal(m.sounds.length,1);assert.equal(m.circles.length,0);
-    assert.equal(m.listeners['map-click'],undefined);
+    m.listeners['map-click']();
     m.draw();assert.equal(m.circles.length,0);
     assert.equal(m.sounds.length,1);
     m.elements['map-frame'].clientWidth=375;m.elements['map-frame'].clientHeight=500;
@@ -203,8 +205,8 @@ test('site hover fetches saved data, shows live updates, never plays saved wind,
     assert.equal(m.markers.length,1);
     await m.listeners.click();
     const marker=m.markers[0];
-    const content=()=>JSON.stringify(marker.content);
-    marker.openTooltip();
+    const content=()=>JSON.stringify(m.elements['sensor-readings'].children);
+    marker.hover();
     assert.deepEqual(Array.from(m.latestRequests[0].ids),[buf.id,other.id]);
     assert.match(content(),/Loading last reading/);
     const wind={type:'event',kind:'wind',received_at:'2026-12-26T15:00:00Z',data:[buf.id,3,9.2,79,97.22,3.84]};
@@ -270,15 +272,52 @@ test('global drawing budget limits many active sites',()=>{
     assert.equal(m.circles.length,12*2);
 });
 
-test('popup coalesces incoming wind observations into at most five live refreshes per second',()=>{
+test('data strip coalesces incoming wind observations into at most five live refreshes per second',()=>{
     const m=mock();
     m.client.onStatus('live');m.client.onManifest({sensors:[buf]});
-    const marker=m.markers[0];marker.openTooltip();
+    const marker=m.markers[0];marker.hover();
     m.latestRequests[0].callback([{sensor_id:buf.id,observation:null}]);
-    const before=marker.content;
+    const before=m.elements['sensor-readings'].children;
     for(let i=0;i<100;i++)m.client.onWind({type:'event',kind:'wind',
         received_at:'2026-12-26T15:00:00Z',data:[buf.id,3,9.2+i,79,97.22,3.84]});
-    m.advance(199);m.draw();assert.equal(marker.content,before);
-    m.advance(1);m.draw();assert.notEqual(marker.content,before);
-    assert.match(JSON.stringify(marker.content),/108.2 °C/);
+    m.advance(199);m.draw();assert.equal(m.elements['sensor-readings'].children,before);
+    m.advance(1);m.draw();assert.notEqual(m.elements['sensor-readings'].children,before);
+    assert.match(JSON.stringify(m.elements['sensor-readings'].children),/108.2 °C/);
+});
+
+test('readings strip stays below map, clears on mouseout, ignores stale hover replies, and supports tap/focus',()=>{
+    const m=mock();
+    m.client.onStatus('live');m.client.onManifest({sensors:[{...buf,name:'Buffalo'},other]});
+    const [a,b]=m.markers;
+    const content=()=>JSON.stringify(m.elements['sensor-readings'].children);
+    const event={type:'event',kind:'heartbeat',received_at:'2026-12-26T15:00:00Z',
+        data:[buf.id,null,9.2,79,97.22,3.84]};
+    a.hover();
+    assert.match(content(),/Buffalo/);
+    assert.equal(a.target.attributes['aria-label'],'Buffalo');
+    a.leave();
+    assert.equal(content(),'[]');
+    m.latestRequests[0].callback([{sensor_id:buf.id,observation:event}]);
+    assert.equal(content(),'[]');
+    b.hover();assert.match(content(),new RegExp(other.id));
+    b.leave();assert.equal(content(),'[]');
+    a.tap();
+    m.latestRequests.at(-1).callback([{sensor_id:buf.id,observation:event}]);
+    assert.match(content(),/9.2 °C/);
+    assert.match(content(),/RH 79.0%/);
+    assert.match(content(),/97.2 lx/);
+    assert.match(content(),/3.84 V/);
+    a.leave();assert.match(content(),/Buffalo/);
+    b.hover();assert.match(content(),new RegExp(other.id));
+    b.leave();assert.match(content(),/Buffalo/);
+    m.listeners['map-click']();assert.equal(content(),'[]');
+    b.target.events.focus();assert.match(content(),new RegExp(other.id));
+    b.target.events.blur();assert.equal(content(),'[]');
+    a.target.events.keydown({key:' ',preventDefault(){}});
+    assert.match(content(),/Buffalo/);
+    a.target.events.keydown({key:'Escape'});assert.equal(content(),'[]');
+    assert.equal(m.sounds.length,0);
+    const html=fs.readFileSync(new URL('../v2/index.html',import.meta.url),'utf8');
+    assert.match(html,/<\/div>\s*<div id="sensor-readings"/);
+    assert.doesNotMatch(js,/bindTooltip|openTooltip|setTooltipContent/);
 });

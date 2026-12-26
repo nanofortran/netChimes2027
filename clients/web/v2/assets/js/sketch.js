@@ -12,14 +12,14 @@ const MAX_ICONS = 48;
 const MAX_ICONS_PER_SITE = 8;
 const RING_LIFETIME_MS = 3300; // Same expansion speed as the original at 60 fps.
 const MAX_RING_DIAMETER = 200;
-const POPUP_REFRESH_MS = 200;
+const READING_REFRESH_MS = 200;
 let icons = [];
 let locations = new Map();
 let siteLocations = [];
 let projectedSites = new Map(), visibleSites = [], projectionDirty = true;
 let canvasPainted = false;
 let siteMarkers = [];
-let activeSite = null;
+let activeSite = null, hoveredSite = null, focusedSite = null, pinnedSite = null;
 const latestReadings = new Map();
 let map, canvas, client, resizeObserver;
 let ready = false, soundEnabled = false;
@@ -65,6 +65,7 @@ function setup() {
     });
     map.on('zoom',()=>{projectionDirty=true;});
     map.on('resize',()=>{projectionDirty=true;});
+    map.on('click',clearSiteSelection);
 
     // A single CSS-resolution canvas and 30 Hz are enough for these soft
     // circles; avoid quadruple pixel work on 2x Retina displays.
@@ -221,7 +222,7 @@ function updateLocations(sensors) {
         if (count>=MAX_ICONS_PER_SITE) return false;
         counts.set(location,count+1);return true;
     }).reverse();
-    activeSite=null;
+    clearSiteSelection();
     for (const site of siteMarkers) site.marker.remove();
     siteMarkers=[...sites.values()].map(makeSiteMarker);
     // Manifest updates change coordinates only; never reset the map view.
@@ -259,7 +260,7 @@ function rememberReading(event) {
     latestReadings.delete(id);
     latestReadings.set(id,event);
     if (latestReadings.size>4096) latestReadings.delete(latestReadings.keys().next().value);
-    if (activeSite?.sensors.some(sensor=>sensor.id===id)) activeSite.popupDirty=true;
+    if (activeSite?.sensors.some(sensor=>sensor.id===id)) activeSite.readingDirty=true;
 }
 function siteElement(tag,text,className) {
     const el=document.createElement(tag);
@@ -268,40 +269,53 @@ function siteElement(tag,text,className) {
     return el;
 }
 function renderSite(site) {
-    site.popupDirty=false;
+    site.readingDirty=false;
     site.lastRender=performance.now();
-    const panel=siteElement('div',undefined,'sensor-popup');
+    const strip=document.getElementById('sensor-readings');
+    const scroll=strip.scrollLeft;
+    const sections=[];
     for (const sensor of site.sensors.slice(0,16)) {
-        const section=siteElement('section');
+        const section=siteElement('span',undefined,'reading-site');
         section.append(siteElement('strong',sensor.name || sensor.id));
         const e=latestReadings.get(sensor.id);
         if (e) {
             const [,chime,temp,humidity,lux,voltage]=e.data;
-            const lines=[
-                ['Temperature',temp.toFixed(1)+' °C'],
-                ['Humidity',humidity.toFixed(1)+' %'],
-                ['Light',lux.toFixed(1)+' lx'],
-                ['Battery voltage',voltage.toFixed(2)+' V'],
-                ['Last event',e.kind==='wind'?'Chime '+chime:'Heartbeat'],
-                ['Last received',new Date(e.received_at).toLocaleString()]
+            const fields=[
+                temp.toFixed(1)+' °C',
+                'RH '+humidity.toFixed(1)+'%',
+                lux.toFixed(1)+' lx',
+                voltage.toFixed(2)+' V',
+                e.kind==='wind'?'Chime '+chime:'Heartbeat',
+                'Received '+new Date(e.received_at).toLocaleString()
             ];
-            const list=siteElement('dl');
-            for (const [label,value] of lines) {
-                list.append(siteElement('dt',label),siteElement('dd',value));
-            }
-            section.append(list);
+            for (const value of fields)
+                section.append(siteElement('span',' · '+value,'reading-field'));
         } else {
-            section.append(siteElement('div',site.loading?'Loading last reading…':
-                site.unavailable?'Last reading unavailable':site.checked?'No readings recorded':'No reading available yet'));
+            section.append(siteElement('span',' · '+(site.loading?'Loading last reading…':
+                site.unavailable?'Last reading unavailable':site.checked?'No readings recorded':'No reading available yet'),'reading-field'));
         }
-        panel.append(section);
+        sections.push(section);
     }
-    if (site.sensors.length>16) panel.append(siteElement('div',
-        'Showing 16 of '+site.sensors.length+' sensors at this site.'));
-    if (connectionStatus!=='live') panel.append(siteElement('div','Disconnected — readings may be stale','sensor-popup-note'));
-    else if (site.loading) panel.append(siteElement('div','Checking saved readings…','sensor-popup-note'));
-    else if (site.unavailable) panel.append(siteElement('div','Saved readings unavailable; live updates still enabled','sensor-popup-note'));
-    site.marker.setTooltipContent(panel);
+    const note=text=>sections.push(siteElement('span',text,'reading-note'));
+    if (site.sensors.length>16) note('Showing 16 of '+site.sensors.length+' sensors');
+    if (connectionStatus!=='live') note('Disconnected — readings may be stale');
+    else if (site.loading) note('Checking saved readings…');
+    else if (site.unavailable) note('Saved readings unavailable');
+    strip.replaceChildren(...sections);
+    strip.scrollLeft=scroll;
+}
+function updateSiteSelection() {
+    const site=hoveredSite || focusedSite || pinnedSite;
+    if (site===activeSite) return;
+    activeSite=site;
+    const strip=document.getElementById('sensor-readings');
+    strip.scrollLeft=0;
+    if (site) requestSiteReadings(site);
+    else strip.replaceChildren();
+}
+function clearSiteSelection() {
+    hoveredSite=focusedSite=pinnedSite=null;
+    updateSiteSelection();
 }
 function requestSiteReadings(site) {
     if (!client || connectionStatus!=='live') { renderSite(site); return; }
@@ -325,22 +339,39 @@ function makeSiteMarker(site) {
     site.markerLongitude=position[1];
     const marker=L.marker(position,{
         icon:L.divIcon({className:'sensor-hit-target',iconSize:[24,24],iconAnchor:[12,12]}),
-        title:site.sensors.map(sensor=>sensor.name || sensor.id).join(', '),
-        keyboard:true
+        keyboard:true,bubblingMouseEvents:false
     }).addTo(map);
     site.marker=marker;
-    marker.bindTooltip(siteElement('div','Loading last reading…'),{
-        direction:'top',offset:[0,-12],opacity:1,className:'sensor-tooltip'
+    // No native title or Leaflet tooltip obscures the map.
+    const target=marker.getElement();
+    target.setAttribute('aria-label',site.sensors.map(sensor=>sensor.name || sensor.id).join(', '));
+    marker.on('mouseover',()=>{
+        hoveredSite=site;updateSiteSelection();
     });
-    marker.on('tooltipopen',()=>{
-        activeSite=site;
-        requestSiteReadings(site);
+    marker.on('mouseout',()=>{
+        if (hoveredSite===site) hoveredSite=null;
+        updateSiteSelection();
     });
-    marker.on('tooltipclose',()=>{
-        if (activeSite===site) activeSite=null;
+    target.addEventListener('focus',()=>{
+        focusedSite=site;updateSiteSelection();
     });
-    // Explicit tap also opens the same tooltip on touch-only devices.
-    marker.on('click',()=>marker.openTooltip());
+    target.addEventListener('blur',()=>{
+        if (focusedSite===site) focusedSite=null;
+        updateSiteSelection();
+    });
+    // Tap/click pins the reading; a map-background click dismisses it.
+    marker.on('click',()=>{
+        pinnedSite=site;hoveredSite=focusedSite=null;
+        updateSiteSelection();
+    });
+    target.addEventListener('keydown',event=>{
+        if (event.key==='Escape') clearSiteSelection();
+        if (event.key===' ') {
+            event.preventDefault();
+            pinnedSite=site;hoveredSite=focusedSite=null;
+            updateSiteSelection();
+        }
+    });
     return site;
 }
 function wrappedLocation(location,centerLng=map.getCenter().lng) {
@@ -388,7 +419,7 @@ function draw() {
     // A real-time expiry means slow frames or a background tab cannot cause
     // a backlog of rings that keeps rendering long after a wind event.
     while (icons.length && now-icons[0].startedAt>=RING_LIFETIME_MS) icons.shift();
-    if (activeSite?.popupDirty && now-activeSite.lastRender>=POPUP_REFRESH_MS)
+    if (activeSite?.readingDirty && now-activeSite.lastRender>=READING_REFRESH_MS)
         renderSite(activeSite);
     refreshProjections();
     if (canvasPainted) clear();
