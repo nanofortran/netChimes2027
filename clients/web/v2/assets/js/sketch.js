@@ -1,7 +1,8 @@
 // Existing netChimes map, six chime samples and expanding-circle visual.
 // Public v2 events use switch numbers 1–6, unlike the original 0–5 samples.
-const tracks = Array.from({length:6}, (_, i) =>
-    new Howl({src:[`./assets/audio/chime${i}.mp3`],preload:true}));
+const sampleURLs = Array.from({length:6}, (_, i) => `./assets/audio/chime${i}.mp3`);
+let audioContext, audioGain, buffers, soundStarting = false;
+const activeSources = new Set();
 const palette = [[100,0,0],[0,100,0],[0,50,100],
     [100,50,0],[0,100,50],[50,100,0]];
 const MAX_ICONS = 128;
@@ -38,14 +39,13 @@ function setup() {
     ready = true;
     resizeObserver = new ResizeObserver(resizeVisual);
     resizeObserver.observe(frame);
-    map.on('click', async () => {
-        await enableSound();
-        strike(Math.floor(Math.random()*6)+1);
-    });
     document.getElementById('sound-toggle').addEventListener('click',async () => {
         if (soundEnabled) {
             soundEnabled = false;
-            Howler.mute(true);
+            audioGain.gain.value = 0;
+            for (const source of activeSources) {
+                try { source.stop(); } catch {}
+            }
             updateSoundLabel();
         } else {
             await enableSound();
@@ -69,22 +69,78 @@ function setup() {
 }
 
 async function enableSound() {
-    if (soundEnabled) return;
+    if (soundEnabled || soundStarting) return;
+    const button = document.getElementById('sound-toggle');
+    soundStarting = true;
+    button.disabled = true;
+    button.textContent = 'Loading sound…';
     try {
-        // Only create/resume audio in response to a real visitor gesture.
-        // Do not queue wind events received before audio was enabled.
-        if (Howler.ctx && Howler.ctx.state !== 'running') await Howler.ctx.resume();
-        Howler.mute(false);
+        // Construct and resume the context directly inside the visitor's
+        // gesture, before doing any asynchronous network/decode work.
+        if (!audioContext) {
+            const Audio = window.AudioContext || window.webkitAudioContext;
+            if (!Audio) throw Error('Web Audio is unavailable');
+            audioContext = new Audio();
+            audioGain = audioContext.createGain();
+            audioGain.gain.value = 0;
+            audioGain.connect(audioContext.destination);
+            audioContext.addEventListener('statechange', () => {
+                if (soundEnabled && audioContext.state !== 'running') {
+                    soundEnabled = false;
+                    audioGain.gain.value = 0;
+                    updateSoundLabel('Resume sound');
+                }
+            });
+        }
+        if (audioContext.state !== 'running') await audioContext.resume();
+        if (audioContext.state !== 'running') throw Error('Audio context did not resume');
+        if (!buffers) buffers = await Promise.all(sampleURLs.map(async url => {
+            const response = await fetch(url);
+            if (!response.ok) throw Error(`Audio sample failed to load: ${url} (${response.status})`);
+            return audioContext.decodeAudioData(await response.arrayBuffer());
+        }));
+        if (audioContext.state !== 'running') throw Error('Audio context stopped while loading');
+        audioGain.gain.value = 1;
         soundEnabled = true;
         updateSoundLabel();
-    } catch {
-        document.getElementById('sound-toggle').textContent = 'Enable sound';
+    } catch (error) {
+        soundEnabled = false;
+        if (audioGain) audioGain.gain.value = 0;
+        console.warn('netChimes sound:', error);
+        updateSoundLabel('Retry sound');
+    } finally {
+        soundStarting = false;
+        button.disabled = false;
     }
 }
-function updateSoundLabel() {
+function updateSoundLabel(offLabel='Enable sound') {
     const button = document.getElementById('sound-toggle');
-    button.textContent = soundEnabled ? 'Mute sound' : 'Enable sound';
+    button.textContent = soundEnabled ? 'Mute sound' : offLabel;
     button.setAttribute('aria-pressed',String(soundEnabled));
+}
+function playSample(index) {
+    if (!soundEnabled || !buffers || audioContext.state !== 'running') return;
+    // Bound simultaneous voices; overlapping live observations remain polyphonic.
+    if (activeSources.size >= 64) {
+        const oldest = activeSources.values().next().value;
+        activeSources.delete(oldest);
+        try { oldest.stop(); } catch {}
+    }
+    let source;
+    try {
+        source = audioContext.createBufferSource();
+        source.buffer = buffers[index];
+        source.connect(audioGain);
+        source.onended = () => {activeSources.delete(source);source.disconnect();};
+        activeSources.add(source);
+        source.start();
+    } catch (error) {
+        if (source) {activeSources.delete(source);source.disconnect();}
+        console.warn('netChimes playback:', error);
+        soundEnabled = false;
+        audioGain.gain.value = 0;
+        updateSoundLabel('Retry sound');
+    }
 }
 function updateLocations(sensors) {
     locations = new Map();
@@ -98,19 +154,17 @@ function updateLocations(sensors) {
     }
     // Manifest updates change coordinates only; never reset the map view.
 }
-function strike(switchNo,sensorId=null) {
+function strike(switchNo,sensorId) {
     if (!ready || !Number.isInteger(switchNo) || switchNo < 1 || switchNo > 6) return;
     // True live sound is independent of whether the public position is set.
     // No invented geographic position for an unlocated sensor.
-    if (sensorId===null || locations.has(sensorId)) {
+    if (locations.has(sensorId)) {
         if (icons.length >= MAX_ICONS) icons.shift();
         icons.push({size:1,rgb:palette[switchNo-1],sensorId});
     }
-    if (soundEnabled) tracks[switchNo-1].play();
+    playSample(switchNo-1);
 }
 function pulsePoint(icon) {
-    // Local click preview is not a physical sensor.
-    if (icon.sensorId===null) return {x:width/2,y:height/2};
     const location=locations.get(icon.sensorId);
     if (!location) return null;
     const [latitude,longitude]=location;
