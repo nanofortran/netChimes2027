@@ -36,7 +36,12 @@ The status indicator distinguishes a subscribed live connection from
 connecting/retrying. Click **Enable sound** to unlock browser audio and load/decode the six
 original MP3 samples using the browser’s native HTML audio player. The button changes to **Mute sound**
 only once the media elements have initialized. Each switch has four
-reusable voices for overlapping strikes; priming is muted. **Retry sound** indicates a load or playback
+reusable voices for overlapping strikes. On the explicit enable click,
+each media element plays a short, silent PCM file with mute off; the same
+element then switches to its chime sample. This is intended to respect
+Safari’s per-element playback permission without making a sound on click.
+The browser may still deny playback by policy; report and retry rather
+than silently fail. The live Safari/Firefox test remains necessary. **Retry sound** indicates a load or playback
 error (browser console includes the reason). Earlier arrivals are not
 replayed when audio is enabled. Mute sound does not stop visual events
 or network reception.

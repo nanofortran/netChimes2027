@@ -3,6 +3,7 @@
 const sampleURLs = Array.from({length:6}, (_, i) => `./assets/audio/chime${i}.mp3`);
 // Use the browser's native MP3 media output instead of Web Audio.
 const VOICES_PER_SAMPLE = 4;
+const unlockURL = './assets/audio/enable-sound.wav';
 let audioBank = null, soundStarting = false, soundGeneration = 0;
 const palette = [[100,0,0],[0,100,0],[0,50,100],
     [100,50,0],[0,100,50],[50,100,0]];
@@ -75,10 +76,9 @@ function stopAudio() {
     }
 }
 function makeAudioBank() {
-    return sampleURLs.map(url => Array.from({length:VOICES_PER_SAMPLE}, () => {
-        const voice = new Audio(url);
+    return sampleURLs.map(() => Array.from({length:VOICES_PER_SAMPLE}, () => {
+        const voice = new Audio();
         voice.preload = 'auto';
-        voice.muted = true;
         return voice;
     }));
 }
@@ -90,18 +90,26 @@ async function enableSound() {
     button.textContent = 'Loading sound…';
     try {
         if (!audioBank) audioBank = makeAudioBank();
-        // Start each media element directly in this user gesture. Muted
-        // priming never produces an artificial chime, and lets browsers
-        // with per-element autoplay policies initialize the media voices.
-        const outcomes = await Promise.allSettled(audioBank.flat().map(async voice => {
-            voice.muted = true;
-            await voice.play();
-            voice.pause();
-            voice.currentTime = 0;
-        }));
+        // Safari's permission is per media element. A muted play may
+        // succeed without granting permission for subsequent audible play.
+        // Use actual silent PCM, unmuted, directly inside the user's
+        // explicit Enable sound click. No synthetic chime is generated.
+        // Keep those same elements when changing to the real sample URL.
+        const outcomes = await Promise.allSettled(audioBank.flatMap((voices,index) =>
+            voices.map(async voice => {
+                voice.pause();
+                voice.src = unlockURL;
+                voice.muted = false;
+                voice.volume = 1;
+                // Every play call executes before the first awaited result.
+                await voice.play();
+                voice.pause();
+                voice.currentTime = 0;
+                voice.src = sampleURLs[index];
+            })
+        ));
         const failure = outcomes.find(result => result.status === 'rejected');
         if (failure) throw failure.reason;
-        for (const voice of audioBank.flat()) voice.muted = false;
         soundGeneration++;
         soundEnabled = true;
         updateSoundLabel();

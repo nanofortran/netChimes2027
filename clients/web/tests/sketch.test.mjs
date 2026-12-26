@@ -7,11 +7,12 @@ const buf={id:'nrf52840:0123456789abcdef',latitude:42.8864,longitude:-78.8784};
 const other={id:'nrf52840:0123456789abcdf0',latitude:46.37,longitude:14.11};
 
 function mock({failedSample=null,blocked=false,blockedAudible=false}={}){
-    const sounds=[],circles=[],listeners={},views=[],bounds=[],worldFits=[],projections=[],loads=[],warnings=[];
+    const sounds=[],circles=[],listeners={},views=[],bounds=[],worldFits=[],projections=[],loads=[],warnings=[],unlocks=[];
+    let gesture=false;
     const elements={
         'map-frame':{clientWidth:1020,clientHeight:625},
         'connection-state':{textContent:'',dataset:{}},
-        'sound-toggle':{textContent:'',addEventListener:(e,fn)=>listeners[e]=fn,setAttribute(k,v){this[k]=v;}}
+        'sound-toggle':{textContent:'',addEventListener:(e,fn)=>listeners[e]=(...args)=>{gesture=true;try{return fn(...args);}finally{gesture=false;}},setAttribute(k,v){this[k]=v;}}
     };
     let client,ctx,center={lat:15,lng:0},offset=0;
     const noop=()=>{};
@@ -28,12 +29,22 @@ function mock({failedSample=null,blocked=false,blockedAudible=false}={}){
     };
     ctx=vm.createContext({
         Audio:class {
-            constructor(url){this.src=url;this.paused=true;this.ended=false;this.muted=true;loads.push(url);}
+            constructor(){this.paused=true;this.ended=false;this.muted=false;this.unlocked=false;}
+            set src(url){this.url=url;if(url.endsWith('.mp3'))loads.push(url);}
+            get src(){return this.url;}
             pause(){this.paused=true;}
             async play(){
-                if(this.src===failedSample||blocked||(!this.muted&&blockedAudible))throw Error('Playback blocked');
+                if(this.src===failedSample||blocked)throw Error('Playback blocked');
+                if(this.src.endsWith('enable-sound.wav')){
+                    // Model Safari's per-element permission: muted or
+                    // asynchronous priming does not unlock audible play.
+                    if(!gesture||this.muted||this.volume!==1)throw Error('Not unlocked in the click');
+                    this.unlocked=true;unlocks.push(this);
+                }else{
+                    if(!this.unlocked||blockedAudible)throw Error('Audible playback blocked');
+                    if(!this.muted)sounds.push(this.src);
+                }
                 this.paused=false;
-                if(!this.muted)sounds.push(this.src);
             }
         },
         console:{warn(...args){warnings.push(args);}},
@@ -49,7 +60,7 @@ function mock({failedSample=null,blocked=false,blockedAudible=false}={}){
         circle(...args){circles.push(args);}
     });
     vm.runInContext(js,ctx);vm.runInContext('setup()',ctx);
-    return {sounds,circles,listeners,views,bounds,worldFits,projections,elements,client,ctx,loads,warnings,
+    return {sounds,circles,listeners,views,bounds,worldFits,projections,elements,client,ctx,loads,warnings,unlocks,
         draw(){circles.length=0;vm.runInContext('draw()',ctx);},
         pan(lng,pixelOffset){center.lng=lng;offset=pixelOffset;}
     };
@@ -65,6 +76,7 @@ test('wind switches select all original samples and geolocate pulses; heartbeat 
     assert.equal(m.sounds.length,0);
     await m.listeners.click();
     assert.equal(m.loads.length,24);
+    assert.equal(new Set(m.unlocks).size,24);
     assert.equal(m.sounds.length,0); // silent priming
     assert.equal(m.elements['sound-toggle'].textContent,'Mute sound');
     for(let n=1;n<=6;n++)m.client.onWind({data:[buf.id,n]});
@@ -108,7 +120,7 @@ test('unlocated sensors remain audible but no map click creates a local event',a
 });
 
 test('failed audio loading or blocked media playback never claims playback is enabled',async()=>{
-    for(const options of [{failedSample:'./assets/audio/chime2.mp3'},{blocked:true}]){
+    for(const options of [{failedSample:'./assets/audio/enable-sound.wav'},{blocked:true}]){
         const m=mock(options);
         await m.listeners.click();
         assert.equal(m.elements['sound-toggle'].textContent,'Retry sound');
@@ -131,4 +143,15 @@ test('audible playback denial is reported without stopping the live visual',asyn
     assert.equal(m.warnings.length,1);
     assert.equal(m.elements['sound-toggle'].textContent,'Retry sound');
     assert.equal(m.circles.length,1);
+});
+
+test('silent permission sample has an audible-capable PCM track containing only zeroes',()=>{
+    const wave=fs.readFileSync(new URL('../v2/assets/audio/enable-sound.wav',import.meta.url));
+    assert.equal(wave.subarray(0,4).toString(),'RIFF');
+    assert.equal(wave.subarray(8,12).toString(),'WAVE');
+    assert.equal(wave.readUInt16LE(20),1);
+    assert.equal(wave.readUInt16LE(34),16);
+    assert.equal(wave.subarray(36,40).toString(),'data');
+    assert.equal(wave.readUInt32LE(40),6400);
+    assert(wave.subarray(44).every(byte=>byte===0));
 });
