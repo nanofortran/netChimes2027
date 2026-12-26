@@ -94,7 +94,23 @@ test('real loopback HTTPS: login, CSRF, invitation, isolated enrollment listener
     const sensorList=await call(origin,'/api/sensors',undefined,{cookie});
     assert.equal(sensorList.data[0].latitude,42.8864);
     assert.equal(sensorList.data[0].longitude,-78.8784);
-    assert.equal((await call(origin,'/api/sensors',{...sensor,latitude:91},h)).status,400);
+    const badMetadata=[
+        [{id:'Bob',name:'Bobs',hardware_revision:null,firmware_version:null},'invalid_sensor_id'],
+        [{name:''},'invalid_sensor_name'],
+        [{hardware_revision:42},'invalid_hardware_revision'],
+        [{firmware_version:''},'invalid_firmware_version'],
+        [{latitude:91},'invalid_sensor_coordinates'],
+        [{longitude:'-78.8784'},'invalid_sensor_coordinates']
+    ];
+    for(const [patch,code] of badMetadata){
+        const rejected=await call(origin,'/api/sensors',{...sensor,...patch},h);
+        assert.equal(rejected.status,400);
+        assert.equal(rejected.data.error,code);
+    }
+    assert.equal(s.sensorList().length,1);
+    const rename=await call(origin,'/api/sensors',{...sensor,name:'Bobs'},h);
+    assert.equal(rename.status,200);
+    assert.equal(s.sensorMetadata(sensor.id).name,'Bobs');
     assert.equal(s.manifest().sensors[0].latitude,42.8864);
     const diagnostics=await call(origin,'/api/sensor-diagnostics?id='+encodeURIComponent(sensor.id),undefined,{cookie});
     assert.equal(diagnostics.data.sensor.longitude,-78.8784);
