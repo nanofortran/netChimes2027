@@ -8,7 +8,7 @@ const other={id:'nrf52840:0123456789abcdf0',latitude:46.37,longitude:14.11};
 
 function mock({failedSample=null,blocked=false,blockedAudible=false}={}){
     const sounds=[],circles=[],listeners={},views=[],bounds=[],worldFits=[],projections=[],loads=[],warnings=[],unlocks=[];
-    let gesture=false;
+    let gesture=false,clock=0;
     const elements={
         'map-frame':{clientWidth:1020,clientHeight:625},
         'connection-state':{textContent:'',dataset:{}},
@@ -48,6 +48,7 @@ function mock({failedSample=null,blocked=false,blockedAudible=false}={}){
             }
         },
         console:{warn(...args){warnings.push(args);}},
+        performance:{now:()=>clock},
         L:{map:()=>map,tileLayer:()=>({addTo:noop})},
         document:{getElementById:id=>elements[id]},
         ResizeObserver:class {observe(){}},
@@ -62,7 +63,8 @@ function mock({failedSample=null,blocked=false,blockedAudible=false}={}){
     vm.runInContext(js,ctx);vm.runInContext('setup()',ctx);
     return {sounds,circles,listeners,views,bounds,worldFits,projections,elements,client,ctx,loads,warnings,unlocks,
         draw(){circles.length=0;vm.runInContext('draw()',ctx);},
-        pan(lng,pixelOffset){center.lng=lng;offset=pixelOffset;}
+        pan(lng,pixelOffset){center.lng=lng;offset=pixelOffset;},
+        advance(ms){clock+=ms;}
     };
 }
 test('wind switches select all original samples and geolocate pulses; heartbeat is silent',async()=>{
@@ -84,7 +86,7 @@ test('wind switches select all original samples and geolocate pulses; heartbeat 
     m.client.onHeartbeat({data:[buf.id,null]});m.client.onSerendipity({});
     assert.equal(m.sounds.length,6);
     m.draw();
-    assert.equal(m.circles.length,7);
+    assert.equal(m.circles.length,9); // seven wind rings + site ring and core
     assert(m.circles.every(([x,y])=>x===buf.longitude&&y===buf.latitude));
     // Map panning and wrapping keep the pulse anchored to its location.
     m.pan(281,10);m.draw();
@@ -98,7 +100,7 @@ test('wind switches select all original samples and geolocate pulses; heartbeat 
     assert(m.projections.some(p=>p[0]===other.latitude));
     // Removing a location hides existing pulses for that sensor.
     m.client.onManifest({sensors:[{id:buf.id},other]});m.draw();
-    assert.equal(m.circles.length,1);
+    assert.equal(m.circles.length,3); // wind ring + site ring and core
     await m.listeners.click();
     m.client.onWind({data:[other.id,3]});assert.equal(m.sounds.length,7);
 });
@@ -129,7 +131,7 @@ test('failed audio loading or blocked media playback never claims playback is en
         m.client.onManifest({sensors:[buf]});
         m.client.onWind({data:[buf.id,1]});
         m.draw();
-        assert.equal(m.sounds.length,0);assert.equal(m.circles.length,1);
+        assert.equal(m.sounds.length,0);assert.equal(m.circles.length,3); // wind ring + site ring and core
     }
 });
 
@@ -142,7 +144,7 @@ test('audible playback denial is reported without stopping the live visual',asyn
     m.draw();
     assert.equal(m.warnings.length,1);
     assert.equal(m.elements['sound-toggle'].textContent,'Retry sound');
-    assert.equal(m.circles.length,1);
+    assert.equal(m.circles.length,3); // wind ring + site ring and core
 });
 
 test('silent permission sample has an audible-capable PCM track containing only zeroes',()=>{
@@ -154,4 +156,27 @@ test('silent permission sample has an audible-capable PCM track containing only 
     assert.equal(wave.subarray(36,40).toString(),'data');
     assert.equal(wave.readUInt32LE(40),6400);
     assert(wave.subarray(44).every(byte=>byte===0));
+});
+
+test('registered sites pulse even without wind, share exact coordinates, and follow map/manifest changes',()=>{
+    const m=mock();
+    const duplicate={...buf,id:'nrf52840:0123456789abcdf1'};
+    m.client.onManifest({sensors:[buf,duplicate,other,{id:'nrf52840:0123456789abcdf2'}]});
+    m.draw();
+    assert.equal(m.circles.length,4);
+    assert.deepEqual(m.circles[0],[buf.longitude,buf.latitude,8]);
+    assert.deepEqual(m.circles[1],[buf.longitude,buf.latitude,8]);
+    assert.deepEqual(m.circles[2],[other.longitude,other.latitude,8]);
+    m.advance(1000);m.draw();
+    assert.equal(m.circles[0][2],18);
+    assert.equal(m.circles[1][2],8);
+    m.pan(281,10);m.draw();
+    assert.deepEqual(m.circles[0],[buf.longitude+360+10,buf.latitude+10,18]);
+    m.client.onManifest({sensors:[{...buf,latitude:43,longitude:-79},{id:other.id}]});
+    m.draw();
+    assert.equal(m.circles.length,2);
+    assert.deepEqual(m.circles[0],[291,53,18]);
+    m.client.onManifest({sensors:[{id:buf.id}]});
+    m.draw();assert.equal(m.circles.length,0);
+    assert.equal(m.sounds.length,0);
 });

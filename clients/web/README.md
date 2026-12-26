@@ -19,7 +19,10 @@ Heartbeats and serendipity are received separately but do not trigger a
 chime or animated circle. No new sounds are added. The transparent canvas
 tracks the Leaflet map container (HTTPS tiles). Wind pulses use the
 sensor's public latitude and longitude from the manifest, reprojected as
-the visitor pans, zooms or resizes. Every reload fits the entire world
+the visitor pans, zooms or resizes. Each located site also has a small
+continuous silent pulsing marker, visible even with no wind observations.
+Sensors sharing exactly the same location share one idle marker. These
+markers denote configured sites, not sensor liveness. Every reload fits the entire world
 to the map viewport regardless of sensor locations; manifest updates
 never reset the visitor's view. An
 unlocated sensor still sounds but does not draw a geographically

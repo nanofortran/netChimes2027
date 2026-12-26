@@ -10,6 +10,7 @@ const palette = [[100,0,0],[0,100,0],[0,50,100],
 const MAX_ICONS = 128;
 let icons = [];
 let locations = new Map();
+let siteLocations = [];
 let map, canvas, client, resizeObserver;
 let ready = false, soundEnabled = false;
 let sensorCount = null, connectionStatus = 'connecting';
@@ -156,14 +157,19 @@ function playSample(index) {
 }
 function updateLocations(sensors) {
     locations = new Map();
+    const sites = new Map();
     for (const sensor of sensors) {
         if (!sensor || typeof sensor.id !== 'string') continue;
         const {latitude,longitude}=sensor;
         if (Number.isFinite(latitude) && Math.abs(latitude)<=90 &&
             Number.isFinite(longitude) && Math.abs(longitude)<=180) {
-            locations.set(sensor.id,[latitude,longitude]);
+            const location = [latitude,longitude];
+            locations.set(sensor.id,location);
+            // Sensors sharing the same configured site need just one marker.
+            sites.set(latitude+','+longitude,location);
         }
     }
+    siteLocations = [...sites.values()];
     // Manifest updates change coordinates only; never reset the map view.
 }
 function strike(switchNo,sensorId) {
@@ -176,18 +182,40 @@ function strike(switchNo,sensorId) {
     }
     playSample(switchNo-1);
 }
-function pulsePoint(icon) {
-    const location=locations.get(icon.sensorId);
-    if (!location) return null;
+function projectLocation(location) {
     const [latitude,longitude]=location;
     // Leaflet repeats the world horizontally. Draw on the copy nearest
     // the current view, including after a visitor pans across the dateline.
     const lng=longitude+360*Math.round((map.getCenter().lng-longitude)/360);
     return map.latLngToContainerPoint([latitude,lng]);
 }
+function pulsePoint(icon) {
+    const location=locations.get(icon.sensorId);
+    return location ? projectLocation(location) : null;
+}
+function drawSiteMarkers() {
+    // Idle site markers are visual only, independent of wind or heartbeat.
+    // The period is time-based, so slower devices do not pulse more slowly.
+    const phase = (performance.now() % 2000) / 2000;
+    const ringSize = 8 + 20*phase;
+    const ringAlpha = 70*(1-phase);
+    for (const location of siteLocations) {
+        const point = projectLocation(location);
+        fill(0,0,0,0);
+        stroke(15,24,28,ringAlpha);
+        strokeWeight(1.5);
+        circle(point.x,point.y,ringSize);
+        // A stable core remains visible even when the ring has faded.
+        fill(15,24,28,90);
+        stroke(100,100,100,90);
+        strokeWeight(1);
+        circle(point.x,point.y,8);
+    }
+}
 function draw() {
     if (!ready) return;
     clear();
+    drawSiteMarkers();
     for (let i=icons.length-1; i>=0; i--) {
         const icon=icons[i], [r,g,b]=icon.rgb;
         const point=pulsePoint(icon);
