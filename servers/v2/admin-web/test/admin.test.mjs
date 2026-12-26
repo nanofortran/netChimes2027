@@ -86,6 +86,21 @@ test('real loopback HTTPS: login, CSRF, invitation, isolated enrollment listener
     const login=await call(origin,'/api/login',{password},{origin});assert.equal(login.status,200);
     const cookie=login.headers['set-cookie'][0].split(';')[0],h={origin,cookie,'X-CSRF-Token':login.data.csrf};
     assert.equal((await call(origin,'/api/overview',undefined,{cookie})).status,200);
+    const sensor={id:'nrf52840:0123456789abcdef',name:'Buffalo chime',latitude:42.8864,longitude:-78.8784};
+    const noCsrf=await call(origin,'/api/sensors',sensor,{origin,cookie});
+    assert.equal(noCsrf.status,403);
+    const saved=await call(origin,'/api/sensors',sensor,h);
+    assert.ok(saved.status>=200&&saved.status<300);
+    const sensorList=await call(origin,'/api/sensors',undefined,{cookie});
+    assert.equal(sensorList.data[0].latitude,42.8864);
+    assert.equal(sensorList.data[0].longitude,-78.8784);
+    assert.equal((await call(origin,'/api/sensors',{...sensor,latitude:91},h)).status,400);
+    assert.equal(s.manifest().sensors[0].latitude,42.8864);
+    const diagnostics=await call(origin,'/api/sensor-diagnostics?id='+encodeURIComponent(sensor.id),undefined,{cookie});
+    assert.equal(diagnostics.data.sensor.longitude,-78.8784);
+    assert.equal((await call(origin,'/api/sensors',{...sensor,latitude:null,longitude:null},h)).status,200);
+    assert.equal(s.manifest().sensors[0].latitude,undefined);
+
     assert.equal((await call(origin,'/api/invitations',{hours:1},{origin,cookie})).status,403);
     const invitation=await call(origin,'/api/invitations',{hours:1},h);assert.equal(invitation.status,201);
     const a=identity(),record={gateway_id:a.gateway_id,key_hash:a.key_hash,invitation:invitation.data.invitation};

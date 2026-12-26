@@ -16,12 +16,20 @@ No publisher credentials or administrator authentication are sent.
 The six original samples retain their color mappings; v2 public switch
 1 plays chime0.mp3, 2 plays chime1.mp3, through 6 playing chime5.mp3.
 Heartbeats and serendipity are received separately but do not trigger a
-chime or animated circle. No new sounds are added. The canvas stays
-centered over the existing map (Leaflet with HTTPS tiles); its dimensions
-track the map container. The previous nonfunctional placeholder locations
-and undefined coordinate references were removed; v2 sensor metadata
-does not currently expose geographic coordinates. A map click is still a
-local random-chime preview, not a network observation.
+chime or animated circle. No new sounds are added. The transparent canvas
+tracks the Leaflet map container (HTTPS tiles). Wind pulses use the
+sensor's public latitude and longitude from the manifest, reprojected as
+the visitor pans, zooms or resizes. The first located manifest frames the
+network; later metadata updates do not reset the visitor's view. An
+unlocated sensor still sounds but does not draw a geographically
+misleading pulse. A map click remains a centered local random-chime
+preview, not a network observation.
+
+Set coordinates in the admin dashboard (**Sensors → Edit Metadata**).
+They are public: use approved approximate coordinates for private sites.
+No firmware or Pi change is required. Both v2 server services and this
+website must be updated for the location feature. The existing database
+is upgraded additively; back it up before restarting the services.
 
 The status indicator distinguishes a subscribed live connection from
 connecting/retrying. Enable sound by clicking the button or map, as
@@ -37,7 +45,7 @@ events or network reception.
    structure intact; do not upload the entire Git repository as a site.
 3. Open the preview from an allowed test network. Expect **Live** after
    subscription; click **Enable sound**, trigger each switch on the
-   sensor and observe the matching color/sample. Try a heartbeat, local
+   sensor and observe the matching color/sample at the configured sensor location. Try a heartbeat, local
    map click, resize, reload and reconnect.
 4. After successful tests, replace the public site files with the
    validated v2 files. Restore the legacy backup if needed.
@@ -49,7 +57,8 @@ security first. Do not expose the private admin listener (8443) or
 optional enrollment endpoint just to make the public website work.
 A Mac hosts-file override that resolves mediatedspaces.net to loopback
 for the admin SSH tunnel will also affect this website's WSS requests.
-Use a preview browser/device with normal hostname resolution.
+Use a preview browser/device with normal hostname resolution or keep a
+separate SSH forwarding rule for local port 7778 during the bench test.
 
 ## Local testing
 
@@ -64,8 +73,8 @@ Open http://localhost:8080 in a browser on an allowed test network.
 
 The automated tests exercise the real v2 server decoder against the
 browser client, subscription/reconnect behavior, all six original
-sample selections, silent heartbeat/serendipity, and centered circle
-coordinates using mocked browser libraries. Real CDN loads, the
+sample selections, silent heartbeat/serendipity, location changes,
+map reprojection and centered local previews using mocked browser libraries. Real CDN loads, the
 deployed TLS/WebSocket, browser audio playback and physical RF inputs
 still require live testing. The original p5, Howler and Leaflet CDN
 versions and the Blinker font are retained; no new music is generated.

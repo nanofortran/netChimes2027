@@ -3,18 +3,30 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import fs from 'node:fs';
 const js=fs.readFileSync(new URL('../v2/assets/js/sketch.js',import.meta.url),'utf8');
+const buf={id:'nrf52840:0123456789abcdef',latitude:42.8864,longitude:-78.8784};
+const other={id:'nrf52840:0123456789abcdf0',latitude:46.37,longitude:14.11};
 
-test('wind switches select the original samples, heartbeats are silent, circles stay centered',async()=>{
-    const sounds=[], circles=[], listeners={}, elements={
+function mock(){
+    const sounds=[],circles=[],listeners={},views=[],bounds=[],projections=[];
+    const elements={
         'map-frame':{clientWidth:1020,clientHeight:625},
         'connection-state':{textContent:'',dataset:{}},
         'sound-toggle':{textContent:'',addEventListener:(e,fn)=>listeners[e]=fn,setAttribute(){}}
     };
-    let client,ctx;
+    let client,ctx,center={lat:15,lng:0},offset=0;
     const noop=()=>{};
-    const map={setView(){return this;},on(){},invalidateSize(){}};
+    const map={
+        setView(point,zoom){views.push([point,zoom]);center={lat:point[0],lng:point[1]};return this;},
+        fitBounds(points){bounds.push(points);return this;},
+        getCenter(){return center;},
+        on(kind,fn){listeners['map-'+kind]=fn;},invalidateSize(){},
+        latLngToContainerPoint(point){
+            projections.push([...point]);
+            return {x:point[1]+offset,y:point[0]+offset};
+        }
+    };
     ctx=vm.createContext({
-        Howl:class {constructor(o){this.src=o.src[0];} play(){sounds.push(this.src);}},
+        Howl:class {constructor(o){this.src=o.src[0];}play(){sounds.push(this.src);}},
         Howler:{ctx:{state:'running'},mute:noop},
         L:{map:()=>map,tileLayer:()=>({addTo:noop})},
         document:{getElementById:id=>elements[id]},
@@ -27,23 +39,54 @@ test('wind switches select the original samples, heartbeats are silent, circles 
         colorMode:noop,clear:noop,fill:noop,stroke:noop,strokeWeight:noop,
         circle(...args){circles.push(args);}
     });
-    vm.runInContext(js,ctx);
-    vm.runInContext('setup()',ctx);
-    client.onStatus('live');client.onManifest({sensors:[{}]});
-    assert.equal(elements['connection-state'].textContent,'Live · 1 sensor');
-    client.onWind({data:['id',1]});
-    assert.equal(sounds.length,0); // browser audio not unlocked yet
-    await listeners.click();
-    for(let n=1;n<=6;n++) client.onWind({data:['id',n]});
-    assert.deepEqual(sounds,Array.from({length:6},(_,i)=>`./assets/audio/chime${i}.mp3`));
-    client.onHeartbeat({data:['id',null]});client.onSerendipity({});
-    assert.equal(sounds.length,6);
-    vm.runInContext('draw()',ctx);
-    assert.equal(circles.length,7);
-    assert(circles.every(([x,y])=>x===510 && y===312.5));
-    elements['map-frame'].clientWidth=375;elements['map-frame'].clientHeight=500;
-    vm.runInContext('resizeVisual();draw()',ctx);
-    assert.deepEqual(circles.at(-1).slice(0,2),[187.5,250]);
-    await listeners.click();client.onWind({data:['id',3]});
-    assert.equal(sounds.length,6);
+    vm.runInContext(js,ctx);vm.runInContext('setup()',ctx);
+    return {sounds,circles,listeners,views,bounds,projections,elements,client,ctx,
+        draw(){circles.length=0;vm.runInContext('draw()',ctx);},
+        pan(lng,pixelOffset){center.lng=lng;offset=pixelOffset;}
+    };
+}
+test('wind switches select all original samples and geolocate pulses; heartbeat is silent',async()=>{
+    const m=mock();
+    m.client.onStatus('live');m.client.onManifest({sensors:[buf]});
+    assert.equal(m.elements['connection-state'].textContent,'Live · 1 sensor');
+    assert.deepEqual([...m.views.at(-1)[0]],[buf.latitude,buf.longitude]);
+    m.client.onWind({data:[buf.id,1]});
+    assert.equal(m.sounds.length,0);
+    await m.listeners.click();
+    for(let n=1;n<=6;n++)m.client.onWind({data:[buf.id,n]});
+    assert.deepEqual(m.sounds,Array.from({length:6},(_,i)=>`./assets/audio/chime${i}.mp3`));
+    m.client.onHeartbeat({data:[buf.id,null]});m.client.onSerendipity({});
+    assert.equal(m.sounds.length,6);
+    m.draw();
+    assert.equal(m.circles.length,7);
+    assert(m.circles.every(([x,y])=>x===buf.longitude&&y===buf.latitude));
+    // Map panning and wrapping keep the pulse anchored to its location.
+    m.pan(281,10);m.draw();
+    assert(m.circles.every(([x,y])=>x===buf.longitude+360+10&&y===buf.latitude+10));
+    // Remote update takes effect without resetting the visitor's map view.
+    m.client.onManifest({sensors:[{...buf,latitude:43,longitude:-79},other]});
+    m.draw();assert.deepEqual(m.projections.at(-1),[43,281]);
+    assert.equal(m.views.length,2);assert.equal(m.bounds.length,0);
+    m.client.onWind({data:[other.id,2]});m.draw();
+    assert(m.projections.some(p=>p[0]===other.latitude));
+    // Removing a location hides existing pulses for that sensor.
+    m.client.onManifest({sensors:[{id:buf.id},other]});m.draw();
+    assert.equal(m.circles.length,1);
+    await m.listeners.click();
+    m.client.onWind({data:[other.id,3]});assert.equal(m.sounds.length,7);
+});
+test('unlocated sensors remain audible but are not placed at an invented location; local preview stays centered',async()=>{
+    const m=mock();
+    m.client.onManifest({sensors:[{id:buf.id},{...other,latitude:99}]});
+    assert.equal(m.views.length,1);
+    await m.listeners.click();
+    m.client.onWind({data:[buf.id,2]});m.draw();
+    assert.equal(m.sounds.length,1);assert.equal(m.circles.length,0);
+    await m.listeners['map-click']();m.draw();
+    assert.deepEqual(m.circles[0].slice(0,2),[510,312.5]);
+    m.elements['map-frame'].clientWidth=375;m.elements['map-frame'].clientHeight=500;
+    vm.runInContext('resizeVisual()',m.ctx);m.draw();
+    assert.deepEqual(m.circles[0].slice(0,2),[187.5,250]);
+    m.client.onManifest({sensors:[buf,other]});
+    assert.equal(m.bounds.length,1);
 });

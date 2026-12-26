@@ -131,3 +131,17 @@ test('reconnect replaces an older connection for the same gateway identity',t=>{
     assert.equal(pub.readyState,3);
     replacement.message(wind);assert.equal(store.history(id).length,1);
 });
+
+test('location changes announce a new manifest, without altering the live event format',t=>{
+    const {store,pub,listener,hub}=setup(t),c=listener();
+    c.message(sub(['*'],['wind']));
+    pub.message(wind);hub.sweep();
+    const v=store.version();
+    store.registerSensor({id,name:'Buffalo chime',latitude:42.8864,longitude:-78.8784});
+    hub.sweep();
+    assert.deepEqual(c.sent.at(-1),{type:'manifest_updated',version:v+1});
+    c.message({type:'request',request:'manifest'});
+    assert.deepEqual(c.sent.at(-1).sensors,[{id,name:'Buffalo chime',latitude:42.8864,longitude:-78.8784}]);
+    pub.message(wind);
+    assert.deepEqual(c.sent.at(-1).data,[id,3,9.2,79,97.22,0]);
+});

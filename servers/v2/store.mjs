@@ -106,23 +106,36 @@ export class Store {
             now,session.gatewayId,session.epoch).changes===1;
     }
     knownSensor(id){return !!this.get('SELECT 1 FROM sensors WHERE sensor_id=?',id);}
-    sensorList(){return this.all('SELECT * FROM sensors ORDER BY sensor_id');}
-    registerSensor({id,name,hardware_revision,firmware_version},now=time()) {
+    sensorList(){return this.all('SELECT s.*,l.latitude,l.longitude FROM sensors s LEFT JOIN sensor_locations l USING(sensor_id) ORDER BY s.sensor_id');}
+    sensorMetadata(id){return this.get('SELECT s.*,l.latitude,l.longitude FROM sensors s LEFT JOIN sensor_locations l USING(sensor_id) WHERE s.sensor_id=?',id);}
+    registerSensor({id,name,hardware_revision,firmware_version,latitude,longitude},now=time()) {
         if(!validSensorId(id)||!text(name)|| (hardware_revision!==undefined&&!optional(hardware_revision)) ||
             (firmware_version!==undefined&&!optional(firmware_version)))throw new Error('Invalid sensor metadata.');
+        const locationProvided=latitude!==undefined||longitude!==undefined;
+        // Omission preserves the existing location; two nulls remove it.
+        // Reject a partial pair, numeric strings, NaN and out-of-range values.
+        if(locationProvided && !((latitude===null&&longitude===null)||
+            (Number.isFinite(latitude)&&latitude>=-90&&latitude<=90&&
+             Number.isFinite(longitude)&&longitude>=-180&&longitude<=180)))
+            fail('invalid_message');
         return this.tx(()=>{
-            const prev=this.get('SELECT * FROM sensors WHERE sensor_id=?',id);
+            const prev=this.sensorMetadata(id);
             const rev=hardware_revision===undefined?(prev?.hardware_revision??null):hardware_revision;
             const fw=firmware_version===undefined?(prev?.firmware_version??null):firmware_version;
+            const lat=locationProvided?latitude:(prev?.latitude??null);
+            const lon=locationProvided?longitude:(prev?.longitude??null);
+            const locationChanged=lat!==(prev?.latitude??null)||lon!==(prev?.longitude??null);
             if(!prev){
                 if(this.get('SELECT COUNT(*) n FROM sensors').n>=MAX_SENSORS)throw new Error('Sensor registry capacity reached.');
                 this.run('INSERT INTO sensors(sensor_id,name,hardware_family,hardware_revision,firmware_version) VALUES(?,?,?,?,?)',id,name,id.split(':')[0],rev,fw);
-                this.bump();
-                this.assertManifestSize();
             }else{
                 this.run('UPDATE sensors SET name=?,hardware_revision=?,firmware_version=? WHERE sensor_id=?',name,rev,fw,id);
-                if(prev.name!==name){this.bump();this.assertManifestSize();}
             }
+            if(locationChanged){
+                if(lat===null)this.run('DELETE FROM sensor_locations WHERE sensor_id=?',id);
+                else this.run('INSERT INTO sensor_locations(sensor_id,latitude,longitude) VALUES(?,?,?) ON CONFLICT(sensor_id) DO UPDATE SET latitude=excluded.latitude,longitude=excluded.longitude',id,lat,lon);
+            }
+            if(!prev||prev.name!==name||locationChanged){this.bump();this.assertManifestSize();}
             if(fw!==(prev?.firmware_version??null))this.run('INSERT INTO sensor_firmware_history(sensor_id,observed_at,firmware_version,packet_version,decoder_profile) VALUES(?,?,?,?,?)',
                 id,now,fw,prev?.packet_version??null,prev?.decoder_profile??null);
         });
@@ -163,12 +176,12 @@ export class Store {
         });
     }
     manifestSnapshot() {
-        const version=this.version(), sensors=this.all('SELECT sensor_id AS id,name FROM sensors ORDER BY sensor_id');
+        const version=this.version(), sensors=this.all('SELECT s.sensor_id AS id,s.name,l.latitude,l.longitude FROM sensors s LEFT JOIN sensor_locations l USING(sensor_id) ORDER BY s.sensor_id');
         const collections=this.all('SELECT collection_id AS id,name,category,description,parent_id,attribution,location FROM collections ORDER BY collection_id');
         const members=this.all('SELECT collection_id,sensor_id FROM collection_members ORDER BY collection_id,sensor_id');
         const membership=new Map(collections.map(c=>[c.id,[]]));
         for(const m of members)membership.get(m.collection_id).push(m.sensor_id);
-        return {type:'manifest',protocol:'2.0',version,sensors:sensors.map(s=>({...s})),
+        return {type:'manifest',protocol:'2.0',version,sensors:sensors.map(s=>Object.fromEntries(Object.entries(s).filter(([,v])=>v!==null))),
             collections:collections.map(c=>({...Object.fromEntries(Object.entries(c).filter(([,v])=>v!==null)),members:membership.get(c.id)}))};
     }
     assertManifestSize() {

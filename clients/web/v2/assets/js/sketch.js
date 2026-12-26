@@ -6,6 +6,8 @@ const palette = [[100,0,0],[0,100,0],[0,50,100],
     [100,50,0],[0,100,50],[50,100,0]];
 const MAX_ICONS = 128;
 let icons = [];
+let locations = new Map();
+let initialViewSet = false;
 let map, canvas, client, resizeObserver;
 let ready = false, soundEnabled = false;
 let sensorCount = null, connectionStatus = 'connecting';
@@ -23,8 +25,9 @@ function showStatus(status) {
 
 function setup() {
     const frame = document.getElementById('map-frame');
-    // Use Leaflet directly: the existing visual is centered, not geolocated.
-    map = L.map('map').setView([0,0],4);
+    // The first located sensor manifest frames the network; later updates
+    // do not interrupt visitors who are panning or zooming.
+    map = L.map('map',{zoomAnimation:false}).setView([15,0],2);
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{
         maxZoom:19, attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
     }).addTo(map);
@@ -53,9 +56,10 @@ function setup() {
         onStatus:showStatus,
         onManifest:manifest => {
             sensorCount = manifest.sensors.length;
+            updateLocations(manifest.sensors);
             showStatus(connectionStatus);
         },
-        onWind:event => strike(event.data[1]),
+        onWind:event => strike(event.data[1],event.data[0]),
         // Heartbeat and serendipity are intentionally silent, preserving the
         // artwork's six-sample mapping to physical wind switches only.
         onHeartbeat:() => {},
@@ -82,22 +86,57 @@ function updateSoundLabel() {
     button.textContent = soundEnabled ? 'Mute sound' : 'Enable sound';
     button.setAttribute('aria-pressed',String(soundEnabled));
 }
-function strike(switchNo) {
+function updateLocations(sensors) {
+    locations = new Map();
+    for (const sensor of sensors) {
+        if (!sensor || typeof sensor.id !== 'string') continue;
+        const {latitude,longitude}=sensor;
+        if (Number.isFinite(latitude) && Math.abs(latitude)<=90 &&
+            Number.isFinite(longitude) && Math.abs(longitude)<=180) {
+            locations.set(sensor.id,[latitude,longitude]);
+        }
+    }
+    if (!initialViewSet && locations.size) {
+        initialViewSet = true;
+        const points = [...locations.values()];
+        if (points.length === 1) map.setView(points[0],4,{animate:false});
+        else map.fitBounds(points,{padding:[35,35],maxZoom:4,animate:false});
+    }
+}
+function strike(switchNo,sensorId=null) {
     if (!ready || !Number.isInteger(switchNo) || switchNo < 1 || switchNo > 6) return;
-    if (icons.length >= MAX_ICONS) icons.shift();
-    icons.push({size:1,rgb:palette[switchNo-1]});
+    // True live sound is independent of whether the public position is set.
+    // No invented geographic position for an unlocated sensor.
+    if (sensorId===null || locations.has(sensorId)) {
+        if (icons.length >= MAX_ICONS) icons.shift();
+        icons.push({size:1,rgb:palette[switchNo-1],sensorId});
+    }
     if (soundEnabled) tracks[switchNo-1].play();
+}
+function pulsePoint(icon) {
+    // Local click preview is not a physical sensor.
+    if (icon.sensorId===null) return {x:width/2,y:height/2};
+    const location=locations.get(icon.sensorId);
+    if (!location) return null;
+    const [latitude,longitude]=location;
+    // Leaflet repeats the world horizontally. Draw on the copy nearest
+    // the current view, including after a visitor pans across the dateline.
+    const lng=longitude+360*Math.round((map.getCenter().lng-longitude)/360);
+    return map.latLngToContainerPoint([latitude,lng]);
 }
 function draw() {
     if (!ready) return;
-    clear(); // Transparent canvas over the map.
+    clear();
     for (let i=icons.length-1; i>=0; i--) {
         const icon=icons[i], [r,g,b]=icon.rgb;
-        const opacity=Math.max(0,200-icon.size);
-        fill(r,g,b,opacity*0.05);
-        stroke(r,g,b,Math.min(100,opacity));
-        strokeWeight(2);
-        circle(width/2,height/2,icon.size);
+        const point=pulsePoint(icon);
+        if (point) {
+            const opacity=Math.max(0,200-icon.size);
+            fill(r,g,b,opacity*0.05);
+            stroke(r,g,b,Math.min(100,opacity));
+            strokeWeight(2);
+            circle(point.x,point.y,icon.size);
+        }
         icon.size++;
         if (icon.size>200) icons.splice(i,1);
     }

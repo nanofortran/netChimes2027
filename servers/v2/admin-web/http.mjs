@@ -137,7 +137,7 @@ export function createAdminHandler(store,{auth,origin,sessions=new Sessions(),cl
             case '/api/gateways/edit':store.gatewayEdit(check(v,['id','name','site']));break;
             case '/api/invitations':return json(res,201,store.invite(check(v,['label','hours'])));
             case '/api/invitations/revoke':check(v,['id']);store.revokeInvite(v.id);break;
-            case '/api/sensors':store.sensorSet(check(v,['id','name','hardware_revision','firmware_version']));break;
+            case '/api/sensors':store.sensorSet(check(v,['id','name','hardware_revision','firmware_version','latitude','longitude']));break;
             case '/api/aliases':store.aliasAdd(check(v,['gateway_id','group','sensor_number','sensor_id','profile']));break;
             case '/api/collections':store.collectionSet(check(v,['id','name','category','description','parent_id','attribution','location','members']));break;
             case '/api/collections/delete':check(v,['id']);store.collectionDelete(v.id);break;

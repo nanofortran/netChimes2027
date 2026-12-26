@@ -365,7 +365,9 @@ Set or update approved metadata with a JSON file:
   "id":"nrf52840:0123456789abcdef",
   "name":"Example chime",
   "hardware_revision":"prototype",
-  "firmware_version":"0.1.0"
+  "firmware_version":"0.1.0",
+  "latitude":42.8864,
+  "longitude":-78.8784
 }
 ```
 
@@ -374,6 +376,18 @@ npm run admin -- sensor-set --file sensor.json
 npm run admin -- sensor-list
 npm run admin -- history --id nrf52840:0123456789abcdef
 ```
+
+In the dashboard choose **Sensors → Edit Metadata** to enter decimal
+latitude (−90 to 90) and longitude (−180 to 180). Both coordinates are
+optional but must be supplied as a pair; they are **public** in the
+manifest, so enter an approved approximate location if needed. Leave both
+blank in the dashboard (or send two JSON nulls) to remove them. Omitting
+both JSON fields preserves the previously assigned location. A location
+change increments the manifest revision and existing subscribers refresh
+their map; RF packets, gateway enrollment and the live event array do not
+change. For an existing database, startup creates the additive
+`sensor_locations` table automatically without re-registering sensors or
+discarding readings. Back up the database before upgrading both services.
 
 Omit unknown firmware/hardware revision fields; they are private
 maintenance metadata. The packet version is never interpreted as the

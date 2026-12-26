@@ -133,7 +133,7 @@ export class AdminStore extends Store {
     }
     sensorDiagnostics(id){
         if(!validSensorId(id))invalid();
-        const sensor=this.get('SELECT * FROM sensors WHERE sensor_id=?',id);
+        const sensor=this.sensorMetadata(id);
         if(!sensor)throw new AdminError('not_found',404);
         const readings=this.history(id).map(({raw_json,...r})=>r);
         const switches=Array(6).fill(0);

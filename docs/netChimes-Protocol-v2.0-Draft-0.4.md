@@ -282,6 +282,15 @@ Example server response (illustrative):
 
 The manifest describes public sensor identities, names and organizational collections, not local ensembles, confidential gateway credentials or private maintenance records. Only publish approved location and attribution information. Firmware information is retained privately by default.
 
+Optional sensor fields `latitude` and `longitude` are approved public
+decimal-degree coordinates, provided together as finite numbers in
+[-90, 90] and [-180, 180] respectively. Omit both for an unlocated sensor.
+Only the administrator sets or clears these fields; no RF or gateway data
+is interpreted as geographic location. Location changes increment the
+manifest revision without changing the sensor identity, live event
+format or subscriptions. Listeners should avoid inventing positions for
+unlocated sensors.
+
 The version is a persistent monotonically increasing configuration revision. Public metadata or collection changes increment it; routine sensor readings, heartbeats and private firmware observations do not unless public metadata changes.
 
 ```json
@@ -367,6 +376,7 @@ Use SQLite on Node.js: foreign keys, parameterized statements, transactions, WAL
 | Table | Primary key | Principal fields |
 |---|---|---|
 | sensors | sensor_id TEXT | name, hardware_family, hardware_revision, firmware_version, packet_version, decoder_profile, first_seen, last_seen, last_wind, last_heartbeat, last_gateway_id, total_readings |
+| sensor_locations | sensor_id | optional approved public latitude and longitude |
 | collections | collection_id | name, category, description, optional parent_id, approved public attribution/location |
 | collection_members | collection_id + sensor_id | membership |
 | sensor_firmware_history | record_id | sensor_id, observed_at, firmware_version (nullable), packet_version, decoder_profile |

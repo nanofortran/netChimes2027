@@ -123,6 +123,21 @@ Use `--help` instead of `gateway-list` for additional commands. For a manual
 registration use `gateway-register --file - --name "Test Pi"` and provide
 the gateway UUID/digest JSON record on stdin; never provide the bearer key.
 
+## Set a sensor's public map location
+
+Open **Sensors → Edit Metadata**, enter both latitude and longitude in
+decimal degrees, and save. Use a location approved for public display
+(e.g., approximate Buffalo coordinates 42.8864, -78.8784). Both blank
+removes the location; the unique sensor ID, history and gateway links
+remain unchanged. The public manifest updates automatically. The latest
+netchimes.org v2 website draws wind pulses at the sensor's assigned
+location; unlocated sensors remain audible but do not get a false map
+position. The firmware and gateway require no changes.
+
+The upgrade creates an additive SQLite location table on startup. Back
+up the existing private database with both v2 services stopped, then
+restart both after installing the updated release.
+
 ## First bench test and troubleshooting
 
 1. Verify node and npm versions, then run the installer/preflight.

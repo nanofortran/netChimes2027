@@ -113,3 +113,49 @@ test('private rejection history and pong do not create or update sensor readings
     assert.equal(s.gatewayList()[0].last_seen,instant(1));
     assert.equal(s.sensorList().length,0);
 });
+
+test('optional public sensor coordinates, migration of existing data, validation and manifest revisions',t=>{
+    const dir=fs.mkdtempSync(join(os.tmpdir(),'netchimes-location-'));
+    t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+    const file=join(dir,'data.sqlite');
+    let s=new Store(file);
+    const g=gateway(s);
+    send(s,g,wind,instant(1));
+    const originalVersion=s.version(),originalReading=s.history(sensor)[0];
+    // Simulate the installed version-1 database before the additive table.
+    s.db.exec('DROP TABLE sensor_locations');
+    s.close();
+    s=new Store(file);
+    const live=new Store(file,{readOnly:true});
+    t.after(()=>{live.close();s.close();});
+    assert.equal(s.version(),originalVersion);
+    assert.deepEqual(s.history(sensor)[0],originalReading);
+    assert.ok(s.authenticate(g.id,g.key));
+    assert.equal(s.sensorMetadata(sensor).latitude,null);
+    const name=s.sensorMetadata(sensor).name;
+    const lat=42.8864,lon=-78.8784;
+    s.registerSensor({id:sensor,name,latitude:lat,longitude:lon});
+    assert.equal(s.version(),originalVersion+1);
+    assert.deepEqual(live.manifest().sensors,[{id:sensor,name,latitude:lat,longitude:lon}]);
+    assert.equal(s.sensorList()[0].longitude,lon);
+    // Metadata edits omitting coordinates and ordinary RF events preserve them.
+    s.registerSensor({id:sensor,name,firmware_version:'private'});
+    send(s,g,wind,instant(2));
+    assert.equal(s.version(),originalVersion+1);
+    assert.equal(live.manifest().sensors[0].latitude,lat);
+    for(const values of [{latitude:1},{longitude:2},{latitude:null,longitude:0},
+        {latitude:91,longitude:0},{latitude:0,longitude:-181},
+        {latitude:'42.8',longitude:lon},{latitude:Infinity,longitude:0}]){
+        assert.throws(()=>s.registerSensor({id:sensor,name,...values}));
+        assert.equal(s.version(),originalVersion+1);
+    }
+    s.registerSensor({id:sensor,name,latitude:lat,longitude:lon});
+    assert.equal(s.version(),originalVersion+1);
+    s.registerSensor({id:sensor,name,latitude:0,longitude:0});
+    assert.equal(s.version(),originalVersion+2);
+    assert.deepEqual(live.manifest().sensors[0],{id:sensor,name,latitude:0,longitude:0});
+    s.registerSensor({id:sensor,name,latitude:null,longitude:null});
+    assert.equal(s.version(),originalVersion+3);
+    assert.deepEqual(live.manifest().sensors,[{id:sensor,name}]);
+    assert.equal(s.history(sensor).length,2);
+});

@@ -16,6 +16,13 @@ CREATE TABLE IF NOT EXISTS sensors (
     first_seen TEXT, last_seen TEXT, last_wind TEXT, last_heartbeat TEXT,
     last_gateway_id TEXT REFERENCES gateways(gateway_id), total_readings INTEGER NOT NULL DEFAULT 0
 );
+-- Additive schema extension: old registries retain all existing records.
+-- Only explicitly entered, public coordinates have a row.
+CREATE TABLE IF NOT EXISTS sensor_locations (
+    sensor_id TEXT PRIMARY KEY REFERENCES sensors(sensor_id) ON DELETE CASCADE,
+    latitude REAL NOT NULL CHECK(latitude BETWEEN -90 AND 90),
+    longitude REAL NOT NULL CHECK(longitude BETWEEN -180 AND 180)
+);
 CREATE TABLE IF NOT EXISTS sensor_firmware_history (
     record_id INTEGER PRIMARY KEY, sensor_id TEXT NOT NULL REFERENCES sensors(sensor_id),
     observed_at TEXT NOT NULL, firmware_version TEXT, packet_version INTEGER, decoder_profile TEXT
