@@ -145,3 +145,34 @@ test('location changes announce a new manifest, without altering the live event 
     pub.message(wind);
     assert.deepEqual(c.sent.at(-1).data,[id,3,9.2,79,97.22,0]);
 });
+
+test('latest observations expose only the most recent persisted public event, no side effects',t=>{
+    const {store,pub,listener}=setup(t),c=listener();
+    const empty='nrf52840:0123456789abcdf0';
+    store.registerSensor({id:empty,name:'No readings'});
+    pub.message({...wind,r:[-91,7]});pub.message(heart);
+    const before=store.history(id).length;
+    const request={type:'request',request:'latest',sensors:[id,empty],request_id:'last'};
+    c.message(request);
+    const response=c.sent.at(-1);
+    assert.equal(response.type,'latest');assert.equal(response.request_id,'last');
+    assert.deepEqual(response.readings,[{sensor_id:id,observation:{type:'event',kind:'heartbeat',
+        received_at:store.history(id)[0].received_at,data:[id,null,9.2,79,97.22,0]}},
+        {sensor_id:empty,observation:null}]);
+    assert.equal(store.history(id).length,before);
+    for(const sensors of [['*'],['nrf52840:ffffffffffffffff'],[],Array(17).fill(id)]){
+        c.message({...request,sensors});assert.equal(c.sent.at(-1).type,'error');
+    }
+    c.message({...request,gateway_id:'private'});assert.equal(c.sent.at(-1).code,'invalid_message');
+    pub.message(request);assert.equal(pub.sent.at(-1).code,'forbidden');
+});
+
+test('historical lookup rate limiting does not interrupt live subscriptions',t=>{
+    const {pub,listener,advance}=setup(t),c=listener();pub.message(wind);
+    c.message(sub(['*'],['wind']));
+    const request={type:'request',request:'latest',sensors:[id]};
+    for(let i=0;i<6;i++){c.message(request);assert.equal(c.sent.at(-1).type,'latest');}
+    c.message(request);assert.equal(c.sent.at(-1).code,'rate_limited');
+    pub.message(wind);assert.equal(c.sent.at(-1).type,'event');
+    advance(500);c.message(request);assert.equal(c.sent.at(-1).type,'latest');
+});

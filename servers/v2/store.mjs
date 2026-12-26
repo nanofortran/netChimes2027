@@ -175,6 +175,17 @@ export class Store {
             this.bump();this.assertManifestSize();
         });
     }
+    latestObservations(ids) {
+        // Indexed, bounded reads on the existing read-only hub connection.
+        // Expose exactly the fields already broadcast to public listeners.
+        const query=this.db.prepare(`SELECT received_at,kind,chime_number,temperature,humidity,lux,voltage
+            FROM sensor_readings WHERE sensor_id=? ORDER BY reading_id DESC LIMIT 1`);
+        return ids.map(sensor_id=>{
+            const r=query.get(sensor_id);
+            return {sensor_id,observation:r?{type:'event',kind:r.kind,received_at:r.received_at,
+                data:[sensor_id,r.chime_number,r.temperature,r.humidity,r.lux,r.voltage]}:null};
+        });
+    }
     manifestSnapshot() {
         const version=this.version(), sensors=this.all('SELECT s.sensor_id AS id,s.name,l.latitude,l.longitude FROM sensors s LEFT JOIN sensor_locations l USING(sensor_id) ORDER BY s.sensor_id');
         const collections=this.all('SELECT collection_id AS id,name,category,description,parent_id,attribution,location FROM collections ORDER BY collection_id');

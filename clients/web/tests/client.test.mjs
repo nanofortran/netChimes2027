@@ -81,3 +81,26 @@ test('rejects incorrect subprotocol and times out missing subscription',()=>{
     timers.run(15000);assert.equal(FakeSocket.sockets[1].readyState,3);
     c.stop();assert.equal(timers.pending.size,0);
 });
+
+test('latest replies are correlated, validated, isolated from live audio, and fail gracefully on older servers',()=>{
+    FakeSocket.sockets=[];const timers=fakeTimers(),results=[],wind=[];
+    const c=new NetChimesClient({WebSocketImpl:FakeSocket,timers,onWind:e=>wind.push(e)});
+    c.start();const ws=FakeSocket.sockets[0];ws.open();ws.emit(ack);
+    const sensor_id='nrf52840:'+id;
+    c.requestLatest([sensor_id],rows=>results.push(rows));
+    const request=ws.sent.at(-1);
+    assert.deepEqual(request,{type:'request',request:'latest',sensors:[sensor_id],request_id:'web-latest-1'});
+    const response={type:'latest',request_id:request.request_id,readings:[{sensor_id,observation:actualWind(2)}]};
+    ws.emit({...response,request_id:'old'});assert.equal(results.length,0);
+    ws.emit({...response,readings:[{sensor_id,observation:{...actualWind(2),received_at:'invalid'}}]});
+    assert.equal(results.length,0);
+    ws.emit(response);assert.deepEqual(results,[response.readings]);assert.equal(wind.length,0);
+    c.requestLatest([sensor_id],rows=>results.push(rows));
+    ws.emit({type:'error',code:'invalid_message',request_id:ws.sent.at(-1).request_id});
+    assert.equal(results.at(-1),null);assert.equal(ws.readyState,1);
+    const sent=ws.sent.length;
+    c.requestLatest([sensor_id],rows=>results.push(rows));
+    assert.equal(ws.sent.length,sent);assert.equal(results.length,3);assert.equal(results.at(-1),null);
+    ws.emit(actualWind(1));assert.equal(wind.length,1);
+    c.stop();assert.equal(timers.pending.size,0);
+});

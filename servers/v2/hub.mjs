@@ -39,12 +39,14 @@ export class Hub {
         if(!writer||typeof writer.enqueue!=='function')throw new Error('Background persistence writer required.');
         this.store=store;this.writer=writer;this.log=log;this.now=now;this.wall=wall;
         this.clients=new Map();this.lastVersion=store.version();
+        this.latestRate=new Bucket(64,128,this.now);
         this.stats={acceptedObservations:0,rejectedMessages:0,listenerCommands:0,slowConnections:0,deliveries:0};
     }
     attach(socket,role) {
         const state={role:role.role,session:role.session,peerIP:role.peerIP,
             subscription:{sensors:new Set(),channels:new Set()},
             rate:new Bucket(role.role==='gateway'?40:10,role.role==='gateway'?80:20,this.now),
+            latestRate:new Bucket(2,6,this.now),
             serendipity:new Bucket(2,8,this.now),alive:true,violations:0};
         // Install error listener before any termination path.
         socket.on('error',()=>{this.detach(socket);this.kill(socket);});
@@ -147,6 +149,14 @@ export class Hub {
                 this.stats.listenerCommands++;
                 if(cmd.action==='manifest') {
                     const out=this.store.manifest();
+                    if(cmd.id!==undefined)out.request_id=cmd.id;
+                    this.send(socket,out);
+                }else if(cmd.action==='latest'){
+                    // Throttle optional historical lookups separately from live subscriptions.
+                    if(!state.latestRate.take()||!this.latestRate.take()){
+                        this.send(socket,errorReply('rate_limited',cmd.id));return;
+                    }
+                    const out={type:'latest',readings:this.store.latestObservations(cmd.sensors)};
                     if(cmd.id!==undefined)out.request_id=cmd.id;
                     this.send(socket,out);
                 }else{

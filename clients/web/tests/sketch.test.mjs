@@ -14,6 +14,8 @@ function mock({failedSample=null,blocked=false,blockedAudible=false}={}){
         'connection-state':{textContent:'',dataset:{}},
         'sound-toggle':{textContent:'',addEventListener:(e,fn)=>listeners[e]=(...args)=>{gesture=true;try{return fn(...args);}finally{gesture=false;}},setAttribute(k,v){this[k]=v;}}
     };
+    const markers=[],latestRequests=[];
+    const node=(tag)=>({tag,children:[],textContent:'',append(...nodes){this.children.push(...nodes);}});
     let client,ctx,center={lat:15,lng:0},offset=0;
     const noop=()=>{};
     const map={
@@ -49,11 +51,21 @@ function mock({failedSample=null,blocked=false,blockedAudible=false}={}){
         },
         console:{warn(...args){warnings.push(args);}},
         performance:{now:()=>clock},
-        L:{map:()=>map,tileLayer:()=>({addTo:noop})},
-        document:{getElementById:id=>elements[id]},
+        L:{map:()=>map,tileLayer:()=>({addTo:noop}),divIcon:opts=>opts,
+            marker:(point,options)=>{
+                const marker={point,options,events:{},content:null,
+                    addTo(){markers.push(this);return this;},remove(){this.removed=true;},
+                    setLatLng(point){this.point=point;},
+                    bindTooltip(content){this.content=content;return this;},
+                    setTooltipContent(content){this.content=content;},
+                    on(name,fn){this.events[name]=fn;return this;},
+                    openTooltip(){this.events.tooltipopen();}};
+                return marker;
+            }},
+        document:{getElementById:id=>elements[id],createElement:node},
         ResizeObserver:class {observe(){}},
         window:{addEventListener:noop},
-        NetChimesV2:{NetChimesClient:class{constructor(opts){client=opts;}start(){}}},
+        NetChimesV2:{NetChimesClient:class{constructor(opts){client=opts;this.requestLatest=client.requestLatest=(ids,callback)=>latestRequests.push({ids,callback});}start(){}}},
         RGB:'rgb',width:0,height:0,
         createCanvas(w,h){ctx.width=w;ctx.height=h;return {parent(){}};},
         resizeCanvas(w,h){ctx.width=w;ctx.height=h;},
@@ -61,9 +73,9 @@ function mock({failedSample=null,blocked=false,blockedAudible=false}={}){
         circle(...args){circles.push(args);}
     });
     vm.runInContext(js,ctx);vm.runInContext('setup()',ctx);
-    return {sounds,circles,listeners,views,bounds,worldFits,projections,elements,client,ctx,loads,warnings,unlocks,
+    return {sounds,circles,listeners,views,bounds,worldFits,projections,elements,client,ctx,loads,warnings,unlocks,markers,latestRequests,
         draw(){circles.length=0;vm.runInContext('draw()',ctx);},
-        pan(lng,pixelOffset){center.lng=lng;offset=pixelOffset;},
+        pan(lng,pixelOffset){center.lng=lng;offset=pixelOffset;listeners['map-move']?.();},
         advance(ms){clock+=ms;}
     };
 }
@@ -179,4 +191,42 @@ test('registered sites pulse even without wind, share exact coordinates, and fol
     m.client.onManifest({sensors:[{id:buf.id}]});
     m.draw();assert.equal(m.circles.length,0);
     assert.equal(m.sounds.length,0);
+});
+
+test('site hover fetches saved data, shows live updates, never plays saved wind, and handles stale replies',async()=>{
+    const m=mock();
+    const duplicate={...buf,id:other.id,name:'Second sensor'};
+    m.client.onStatus('live');
+    m.client.onManifest({sensors:[{...buf,name:'Buffalo <test>'},duplicate]});
+    assert.equal(m.markers.length,1);
+    await m.listeners.click();
+    const marker=m.markers[0];
+    const content=()=>JSON.stringify(marker.content);
+    marker.openTooltip();
+    assert.deepEqual(Array.from(m.latestRequests[0].ids),[buf.id,other.id]);
+    assert.match(content(),/Loading last reading/);
+    const wind={type:'event',kind:'wind',received_at:'2026-12-26T15:00:00Z',data:[buf.id,3,9.2,79,97.22,3.84]};
+    const heart={type:'event',kind:'heartbeat',received_at:'2026-12-26T15:01:00Z',data:[buf.id,null,10.1,78,123,3.8]};
+    m.client.onHeartbeat(heart);
+    m.latestRequests[0].callback([{sensor_id:buf.id,observation:wind},{sensor_id:other.id,observation:null}]);
+    assert.match(content(),/Buffalo <test>/);
+    assert.match(content(),/10.1 °C/);
+    assert.match(content(),/Heartbeat/);
+    assert.match(content(),/No readings recorded/);
+    assert.doesNotMatch(content(),/9.2 °C/);
+    assert.equal(m.sounds.length,0);
+    m.draw();assert.equal(m.circles.length,2);
+    m.client.onWind({...wind,received_at:'2026-12-26T15:02:00Z'});
+    assert.match(content(),/Chime 3/);
+    assert.equal(m.sounds.length,1);
+    m.client.onStatus('retrying');
+    assert.match(content(),/Disconnected/);
+    m.client.onStatus('live');
+    assert.equal(m.latestRequests.length,2);
+    m.latestRequests[1].callback(null);
+    assert.match(content(),/Saved readings unavailable/);
+    m.pan(281,10);
+    assert.deepEqual(Array.from(marker.point),[buf.latitude,buf.longitude+360]);
+    m.client.onManifest({sensors:[other]});
+    assert.equal(marker.removed,true);
 });

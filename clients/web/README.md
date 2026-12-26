@@ -22,7 +22,18 @@ sensor's public latitude and longitude from the manifest, reprojected as
 the visitor pans, zooms or resizes. Each located site also has a small
 continuous silent pulsing marker, visible even with no wind observations.
 Sensors sharing exactly the same location share one idle marker. These
-markers denote configured sites, not sensor liveness. Every reload fits the entire world
+markers denote configured sites, not sensor liveness. Hover or tap a
+site marker to inspect the most recently saved temperature (°C),
+relative humidity (%), light (lux), battery voltage (V), event type,
+and server receipt time (visitor's local time). The popup updates on
+live wind/heartbeat events without replaying the saved observation.
+For co-located sensors, up to 16 readings are displayed in one popup,
+with an explicit count if more sensors share the site. An older or
+unavailable server is handled without interrupting live listening.
+The feature requires the server's new read-only `latest` request;
+upgrade the server before deploying the site. No new ports, schema,
+firmware, gateway software or administrator access are needed.
+ Every reload fits the entire world
 to the map viewport regardless of sensor locations; manifest updates
 never reset the visitor's view. An
 unlocated sensor still sounds but does not draw a geographically

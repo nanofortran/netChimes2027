@@ -467,6 +467,29 @@ format version and keys. Unusual but finite environmental values are not
 rejected solely for being unusual. Ambiguous or unknown formats produce
 private errors; they never become serendipity.
 
+A public listener can request the latest saved observation for one to 16
+registered sensor IDs (no wildcard), independently of its subscriptions:
+
+```json
+{"type":"request","request":"latest","sensors":["nrf52840:0123456789abcdef"],"request_id":"last1"}
+```
+
+The response is a separate message, not a live event:
+
+```json
+{"type":"latest","request_id":"last1","readings":[{"sensor_id":"nrf52840:0123456789abcdef","observation":{"type":"event","kind":"wind","received_at":"2026-12-26T15:00:00.000Z","data":["nrf52840:0123456789abcdef",3,9.2,79,97.22,3.84]}}]}
+```
+
+A registered sensor without a saved observation has `observation:null`.
+Only already-public event fields are returned; never gateway identities,
+credentials, radio diagnostics or raw packets. Indexed read-only lookups
+are additionally throttled (2 requests/sec per listener, burst 6;
+64/sec globally, burst 128). The result may lag live broadcasts because
+persistence remains asynchronous. Clients must not replay historical
+events or replace a newer live reading with an older saved reading.
+This extension requires no schema change and does not change existing
+manifest, subscription or live event formats.
+
 A public listener requests a manifest:
 
 ```json

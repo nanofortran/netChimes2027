@@ -277,3 +277,13 @@ publishing rejection, invalid keys, gateway reconnection, and service
 recovery before announcing the launch. To pause a public launch, remove
 the public allow rule and restore the previous trusted-source allow rule
 if needed. Keep the admin listener private throughout.
+
+### Public site reading popup
+
+The public website's marker hover/tap requests the latest persisted
+observation via the existing public WebSocket connection. Upgrade the
+server release, restart the v2 services, then deploy the updated static
+website. No extra ports, database schema updates, gateway updates, or
+administrator access are needed. The response has only public sensor
+fields and cannot trigger an artificial chime; live events still take
+priority over asynchronous database writes.

@@ -11,11 +11,15 @@ const MAX_ICONS = 128;
 let icons = [];
 let locations = new Map();
 let siteLocations = [];
+let siteMarkers = [];
+let activeSite = null;
+const latestReadings = new Map();
 let map, canvas, client, resizeObserver;
 let ready = false, soundEnabled = false;
 let sensorCount = null, connectionStatus = 'connecting';
 
 function showStatus(status) {
+    const changed=connectionStatus!==status;
     connectionStatus = status;
     const el = document.getElementById('connection-state');
     const labels = {connecting:'Connecting…',retrying:'Disconnected · retrying',
@@ -24,6 +28,10 @@ function showStatus(status) {
         ? ` · ${sensorCount} sensor${sensorCount === 1 ? '' : 's'}` : '';
     el.textContent = (labels[status] || 'Disconnected') + count;
     el.dataset.status = status;
+    if (activeSite && changed) {
+        if (status === 'live') requestSiteReadings(activeSite);
+        else renderSite(activeSite);
+    }
 }
 
 function setup() {
@@ -35,6 +43,9 @@ function setup() {
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{
         maxZoom:19, attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
     }).addTo(map);
+    map.on('move', () => {
+        for (const site of siteMarkers) site.marker.setLatLng(wrappedLocation(site.location));
+    });
 
     canvas = createCanvas(frame.clientWidth,frame.clientHeight);
     canvas.parent('visual-overlay');
@@ -60,10 +71,13 @@ function setup() {
             updateLocations(manifest.sensors);
             showStatus(connectionStatus);
         },
-        onWind:event => strike(event.data[1],event.data[0]),
+        onWind:event => {
+            rememberReading(event);
+            strike(event.data[1],event.data[0]);
+        },
         // Heartbeat and serendipity are intentionally silent, preserving the
         // artwork's six-sample mapping to physical wind switches only.
-        onHeartbeat:() => {},
+        onHeartbeat:rememberReading,
         onSerendipity:() => {}
     });
     client.start();
@@ -166,10 +180,15 @@ function updateLocations(sensors) {
             const location = [latitude,longitude];
             locations.set(sensor.id,location);
             // Sensors sharing the same configured site need just one marker.
-            sites.set(latitude+','+longitude,location);
+            const key=latitude+','+longitude;
+            if (!sites.has(key)) sites.set(key,{location,sensors:[]});
+            sites.get(key).sensors.push(sensor);
         }
     }
-    siteLocations = [...sites.values()];
+    siteLocations = [...sites.values()].map(site=>site.location);
+    activeSite=null;
+    for (const site of siteMarkers) site.marker.remove();
+    siteMarkers=[...sites.values()].map(makeSiteMarker);
     // Manifest updates change coordinates only; never reset the map view.
 }
 function strike(switchNo,sensorId) {
@@ -182,12 +201,105 @@ function strike(switchNo,sensorId) {
     }
     playSample(switchNo-1);
 }
-function projectLocation(location) {
+// Sensor readings never enter strike(), even when returned by the server.
+function rememberReading(event) {
+    if (!Array.isArray(event?.data) || event.data.length!==6 ||
+        !Number.isFinite(Date.parse(event.received_at))) return;
+    const id=event.data[0], previous=latestReadings.get(id);
+    if (previous && Date.parse(previous.received_at)>Date.parse(event.received_at)) return;
+    // A live event wins ties against a persisted snapshot.
+    latestReadings.delete(id);
+    latestReadings.set(id,event);
+    if (latestReadings.size>4096) latestReadings.delete(latestReadings.keys().next().value);
+    if (activeSite?.sensors.some(sensor=>sensor.id===id)) renderSite(activeSite);
+}
+function siteElement(tag,text,className) {
+    const el=document.createElement(tag);
+    if (text!==undefined) el.textContent=text;
+    if (className) el.className=className;
+    return el;
+}
+function renderSite(site) {
+    const panel=siteElement('div',undefined,'sensor-popup');
+    for (const sensor of site.sensors.slice(0,16)) {
+        const section=siteElement('section');
+        section.append(siteElement('strong',sensor.name || sensor.id));
+        const e=latestReadings.get(sensor.id);
+        if (e) {
+            const [,chime,temp,humidity,lux,voltage]=e.data;
+            const lines=[
+                ['Temperature',temp.toFixed(1)+' °C'],
+                ['Humidity',humidity.toFixed(1)+' %'],
+                ['Light',lux.toFixed(1)+' lx'],
+                ['Battery voltage',voltage.toFixed(2)+' V'],
+                ['Last event',e.kind==='wind'?'Chime '+chime:'Heartbeat'],
+                ['Last received',new Date(e.received_at).toLocaleString()]
+            ];
+            const list=siteElement('dl');
+            for (const [label,value] of lines) {
+                list.append(siteElement('dt',label),siteElement('dd',value));
+            }
+            section.append(list);
+        } else {
+            section.append(siteElement('div',site.loading?'Loading last reading…':
+                site.unavailable?'Last reading unavailable':site.checked?'No readings recorded':'No reading available yet'));
+        }
+        panel.append(section);
+    }
+    if (site.sensors.length>16) panel.append(siteElement('div',
+        'Showing 16 of '+site.sensors.length+' sensors at this site.'));
+    if (connectionStatus!=='live') panel.append(siteElement('div','Disconnected — readings may be stale','sensor-popup-note'));
+    else if (site.loading) panel.append(siteElement('div','Checking saved readings…','sensor-popup-note'));
+    else if (site.unavailable) panel.append(siteElement('div','Saved readings unavailable; live updates still enabled','sensor-popup-note'));
+    site.marker.setTooltipContent(panel);
+}
+function requestSiteReadings(site) {
+    if (!client || connectionStatus!=='live') { renderSite(site); return; }
+    const generation=site.generation=(site.generation || 0)+1;
+    site.loading=true;site.unavailable=false;
+    renderSite(site);
+    client.requestLatest(site.sensors.slice(0,16).map(sensor=>sensor.id),readings=>{
+        if (activeSite!==site || site.generation!==generation) return;
+        site.loading=false;site.unavailable=readings===null;site.checked=readings!==null;
+        for (const row of readings || []) {
+            const e=row.observation, previous=latestReadings.get(row.sensor_id);
+            if (e && (!previous || Date.parse(e.received_at)>Date.parse(previous.received_at)))
+                rememberReading(e);
+        }
+        renderSite(site);
+    });
+}
+function makeSiteMarker(site) {
+    // Transparent Leaflet target above the canvas's steady pulsing dot.
+    const marker=L.marker(wrappedLocation(site.location),{
+        icon:L.divIcon({className:'sensor-hit-target',iconSize:[24,24],iconAnchor:[12,12]}),
+        title:site.sensors.map(sensor=>sensor.name || sensor.id).join(', '),
+        keyboard:true
+    }).addTo(map);
+    site.marker=marker;
+    marker.bindTooltip(siteElement('div','Loading last reading…'),{
+        direction:'top',offset:[0,-12],opacity:1,className:'sensor-tooltip'
+    });
+    marker.on('tooltipopen',()=>{
+        activeSite=site;
+        requestSiteReadings(site);
+    });
+    marker.on('tooltipclose',()=>{
+        if (activeSite===site) activeSite=null;
+    });
+    // Explicit tap also opens the same tooltip on touch-only devices.
+    marker.on('click',()=>marker.openTooltip());
+    return site;
+}
+function wrappedLocation(location) {
     const [latitude,longitude]=location;
     // Leaflet repeats the world horizontally. Draw on the copy nearest
     // the current view, including after a visitor pans across the dateline.
     const lng=longitude+360*Math.round((map.getCenter().lng-longitude)/360);
-    return map.latLngToContainerPoint([latitude,lng]);
+    return [latitude,lng];
+}
+function projectLocation(location) {
+    return map.latLngToContainerPoint(wrappedLocation(location));
 }
 function pulsePoint(icon) {
     const location=locations.get(icon.sensorId);

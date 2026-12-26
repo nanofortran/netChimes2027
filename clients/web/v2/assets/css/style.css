@@ -115,3 +115,13 @@ h2 {
     font-weight: 900;
     font-style: normal;
 }
+/* The canvas remains non-interactive; Leaflet supplies marker hover/touch targets. */
+.sensor-hit-target { background: transparent; border: 0; cursor: pointer; }
+.sensor-tooltip { white-space: normal; max-width: min(260px, 70vw); }
+.sensor-popup { font: 400 13px/1.4 "Blinker", sans-serif; color: #263237; }
+.sensor-popup section + section { border-top: 1px solid #ddd; margin-top: 8px; padding-top: 8px; }
+.sensor-popup strong { display: block; overflow-wrap: anywhere; font-size: 15px; }
+.sensor-popup dl { display: grid; grid-template-columns: auto auto; gap: 2px 12px; margin: 6px 0 0; }
+.sensor-popup dt { color: #5a6569; }
+.sensor-popup dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
+.sensor-popup-note { margin-top: 6px; color: #657176; font-size: 12px; }

@@ -117,6 +117,14 @@ export function decodeIngress(v) {
 export function parseControl(v, knownSensor) {
     const id=requestId(v);
     if (['w','h','s','data'].some(k=>own(v,k))) fail('forbidden');
+    if (v.type==='request' && v.request==='latest') {
+        if (!keys(v,['type','request','request_id','sensors']) || !Array.isArray(v.sensors) ||
+            v.sensors.length<1 || v.sensors.length>16) fail('invalid_message');
+        const sensors=[...new Set(v.sensors)];
+        for (const sensor of sensors)
+            if (!validSensorId(sensor)||!knownSensor(sensor)) fail('unknown_sensor');
+        return {action:'latest',id,sensors};
+    }
     if (v.type==='request' && keys(v,['type','request','request_id']) &&
         ['manifest','subscriptions'].includes(v.request))
         return {action:v.request,id};
