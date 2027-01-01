@@ -8,6 +8,7 @@ import {execFileSync} from 'node:child_process';
 import {request} from 'node:https';
 import {AdminStore} from '../admin-store.mjs';
 import {Store} from '../../store.mjs';
+import {decodeIngress} from '../../protocol.mjs';
 import {createAuth,resetAuth,loadAuth,verifyPassword,Sessions,cookieHeader} from '../auth.mjs';
 import {createAdminHandler,createEnrollmentHandler,createHttps} from '../http.mjs';
 const identity=()=>{const bearer=randomBytes(32).toString('hex');return {bearer,gateway_id:randomUUID(),key_hash:createHash('sha256').update(bearer).digest('hex')};};
@@ -116,6 +117,17 @@ test('real loopback HTTPS: login, CSRF, invitation, isolated enrollment listener
     assert.equal(diagnostics.data.sensor.longitude,-78.8784);
     assert.equal((await call(origin,'/api/sensors',{...sensor,latitude:null,longitude:null},h)).status,200);
     assert.equal(s.manifest().sensors[0].latitude,undefined);
+    const deletion={id:sensor.id,confirm:sensor.id};
+    assert.equal((await call(origin,'/api/sensors/delete',deletion,{origin})).status,401);
+    assert.equal((await call(origin,'/api/sensors/delete',deletion,{...h,origin:'https://wrong.invalid'})).status,403);
+    assert.equal((await call(origin,'/api/sensors/delete',deletion,{origin,cookie})).status,403);
+    assert.equal((await call(origin,'/api/sensors/delete',{id:sensor.id},h)).data.error,'confirmation_required');
+    assert.equal((await call(origin,'/api/sensors/delete',{id:sensor.id,confirm:'wrong'},h)).status,400);
+    assert.equal(s.sensorList().length,1);
+    assert.equal((await call(origin,'/api/sensors/delete',deletion,h)).status,200);
+    assert.equal((await call(origin,'/api/sensors/delete',deletion,h)).status,404);
+    assert.equal((await call(origin,'/api/sensor-diagnostics?id='+encodeURIComponent(sensor.id),undefined,{cookie})).status,404);
+    assert.equal(s.sensorList().length,0);
 
     assert.equal((await call(origin,'/api/invitations',{hours:1},{origin,cookie})).status,403);
     const invitation=await call(origin,'/api/invitations',{hours:1},h);assert.equal(invitation.status,201);
@@ -130,4 +142,55 @@ test('administrator process refuses a non-loopback binding before opening listen
     assert.throws(()=>execFileSync(process.execPath,[new URL('../main.mjs',import.meta.url).pathname],{
         env:{...process.env,NETCHIMES_ADMIN_HOST:'0.0.0.0'},encoding:'utf8',stdio:['ignore','pipe','pipe']
     }),error=>error.status===1&&error.stdout.includes('unsafe_admin_bind'));
+});
+
+test('sensor deletion removes related records, updates manifest and audits; native packet registers again',t=>{
+    const s=new AdminStore(path.join(temp(t),'db.sqlite'));t.after(()=>s.close());
+    const a=identity(),id='nrf52840:0123456789abcdef',other='legacy:other';
+    s.gatewayRegister(a);
+    s.sensorSet({id,name:'Prototype',firmware_version:'test',latitude:42,longitude:-78});
+    s.sensorSet({id:other,name:'Other'});
+    s.aliasAdd({gateway_id:a.gateway_id,group:1,sensor_number:2,sensor_id:id});
+    s.collectionSet({id:'site',name:'Site',category:'place',members:[id,other]});
+    const session=s.authenticate(a.gateway_id,a.bearer),packet={w:['0123456789abcdef',2,1,1,2,3,4]};
+    const e=decodeIngress(packet);
+    s.ingest(session,e,JSON.stringify(packet));
+    s.run('INSERT INTO sensor_identity_archive VALUES(?,?,?)',id,new Date().toISOString(),'{}');
+    const version=s.version();
+    s.sensorDelete(id);
+    assert.equal(s.version(),version+1);
+    assert.equal(s.sensorList().length,1);
+    assert.equal(s.gatewayList().length,1);
+    assert.deepEqual(s.manifest().collections[0].members,[other]);
+    for(const table of ['sensor_locations','sensor_firmware_history','legacy_sensor_aliases','collection_members','sensor_gateways','sensor_readings'])
+        assert.equal(s.get(`SELECT COUNT(*) n FROM ${table} WHERE sensor_id=?`,id).n,0);
+    assert.equal(s.get('SELECT COUNT(*) n FROM sensor_identity_archive').n,0);
+    assert.equal(s.overview().audit[0].action,'sensor_delete');
+    assert.equal(s.overview().audit[0].object_id,id);
+    assert.equal(s.all('PRAGMA foreign_key_check').length,0);
+    assert.throws(()=>s.sensorDelete(id),{code:'not_found'});
+    assert.throws(()=>s.ingest(session,decodeIngress({data:[1,1,2,1,2,3,4]}),'{}'),{code:'unresolved_legacy'});
+    s.ingest(session,e,JSON.stringify(packet));
+    assert.equal(s.sensorMetadata(id).name,'Unassigned '+id);
+    assert.equal(s.history(id).length,1);
+    assert.equal(s.version(),version+2);
+});
+
+
+test('deleting a one-character hardware ID anomaly leaves the named sensor and its readings intact',t=>{
+    const s=new AdminStore(path.join(temp(t),'db.sqlite'));t.after(()=>s.close());
+    const a=identity(),good='nrf52840:cba740f6dd6c41d8',bad='nrf52840:cba740f6dd6b41d8';
+    s.gatewayRegister(a);
+    const session=s.authenticate(a.gateway_id,a.bearer);
+    for(const id of [good,bad]){
+        const packet={w:[id.split(':')[1],2,5,1.49,83.75,0,3.51]};
+        s.ingest(session,decodeIngress(packet),JSON.stringify(packet));
+    }
+    s.sensorSet({id:good,name:'Prototype Sensor'});
+    s.collectionSet({id:'site',name:'Site',category:'place',members:[good,bad]});
+    s.sensorDelete(bad);
+    assert.equal(s.sensorList().length,1);
+    assert.equal(s.sensorMetadata(good).name,'Prototype Sensor');
+    assert.equal(s.history(good).length,1);
+    assert.deepEqual(s.manifest().collections[0].members,[good]);
 });

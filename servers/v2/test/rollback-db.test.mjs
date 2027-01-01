@@ -1,0 +1,34 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import {snapshotDatabase,restoreDatabase} from '../rollback-db.mjs';
+
+test('schema-changing rollback restores old DB and retains post-upgrade data, including WAL',async t=>{
+    const root=fs.mkdtempSync(join(os.tmpdir(),'netchimes-rollback-db-'));
+    t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+    const d=join(root,'data');fs.mkdirSync(d,{mode:0o700});
+    const db=join(d,'netchimes.sqlite');
+    let live=new DatabaseSync(db);fs.chmodSync(db,0o600);
+    live.exec("PRAGMA journal_mode=WAL; CREATE TABLE sensors(sensor_id TEXT PRIMARY KEY,name TEXT); INSERT INTO sensors VALUES('a','Prototype'),('b','Spurious'); PRAGMA user_version=1;");
+    live.close();
+    const snapshot=await snapshotDatabase(db,join(root,'protected'));
+    live=new DatabaseSync(db);
+    live.exec("PRAGMA journal_mode=WAL; PRAGMA user_version=2; DELETE FROM sensors WHERE sensor_id='b'; INSERT INTO sensors VALUES('c','New sensor');");
+    live.close();
+    const result=await restoreDatabase(db,snapshot,join(root,'recovery'));
+    assert.equal(result.version,1);assert.equal(fs.statSync(db).mode&0o777,0o600);
+    const old=new DatabaseSync(db,{readOnly:true});
+    assert.equal(old.prepare('PRAGMA user_version').get().user_version,1);
+    assert.deepEqual(old.prepare('SELECT sensor_id FROM sensors ORDER BY sensor_id').all().map(x=>x.sensor_id),['a','b']);
+    old.close();
+    const recent=new DatabaseSync(result.recovery,{readOnly:true});
+    assert.equal(recent.prepare('PRAGMA user_version').get().user_version,2);
+    assert.deepEqual(recent.prepare('SELECT sensor_id FROM sensors ORDER BY sensor_id').all().map(x=>x.sensor_id),['a','c']);
+    recent.close();
+    const prior=fs.readFileSync(db);
+    await assert.rejects(restoreDatabase(db,join(root,'missing'),join(root,'bad')));
+    assert.deepEqual(fs.readFileSync(db),prior);
+});

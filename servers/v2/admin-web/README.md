@@ -109,7 +109,15 @@ existing authorization checks.
 - Native sensors have no gateway-specific credentials or registration
   requirement. The first valid observation can be broadcast before database
   registration. Use **Edit Metadata** to change a discovered sensor's display name and private hardware
-  revision or firmware metadata. Pre-register a known ID if desired.
+  revision or firmware metadata. Pre-register a known ID if desired; native
+  hexadecimal IDs entered in this form are normalized to lowercase.
+- **Delete sensor** (under Edit Metadata) requires confirmation showing the
+  sensor name and ID. It removes that sensor's metadata, readings, public
+  coordinates, collection memberships, gateway links, firmware history,
+  legacy aliases and any private identity-migration snapshot. Gateways and
+  collections themselves remain. The operation is audited. A valid native
+  packet (including a queued observation) can discover the sensor again as
+  unassigned; deletion is not a blacklist. Legacy sensors need a new mapping.
 - Legacy packets lacking a globally unique ID require an explicit per-receiver
   alias from numeric group/sensor number to the canonical sensor ID. This is
   identity resolution, not authentication. Aliases cannot silently overwrite
@@ -125,7 +133,7 @@ existing authorization checks.
   history. Diagnostics reflect persisted data, not all live events.
 - The overview includes recent administrative actions. The audit is bounded
   and is not a tamper-resistant operational security log. No automatic
-  notification system, sensor deletion or retention policy changes are included.
+  notification system or configurable retention policy is included.
 
 ## Tests and limitations
 

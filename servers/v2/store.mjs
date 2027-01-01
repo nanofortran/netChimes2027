@@ -9,6 +9,18 @@ const MAX_COLLECTIONS = 512;
 const MAX_MANIFEST_BYTES = 480 * 1024;
 const schema = fs.readFileSync(new URL('./schema.sql', import.meta.url), 'utf8');
 const time = () => new Date().toISOString();
+// Only nRF hardware IDs have case-insensitive hexadecimal identity. Other
+// namespaces (including legacy aliases) may contain case-sensitive identifiers.
+export function canonicalSensorId(id) {
+    if(typeof id!=='string')return id;
+    const native=id.trim().match(/^nrf52840:([0-9a-f]{16})$/i);
+    return native?'nrf52840:'+native[1].toLowerCase():id;
+}
+const isAssigned=r=>!['','unassigned','unassigned sensor',('Unassigned '+r.sensor_id).trim().toLowerCase()].includes(r.name.trim().toLowerCase());
+const earliest=values=>values.filter(v=>v!==null).sort()[0]??null;
+const latest=values=>values.filter(v=>v!==null).sort().at(-1)??null;
+const sensorChildren=['sensor_locations','sensor_firmware_history','legacy_sensor_aliases',
+    'collection_members','sensor_gateways','sensor_readings'];
 const text = (v,max=256) => typeof v==='string' && v.length>0 && v.length<=max;
 const optional = (v,max=256) => v===null || text(v,max);
 const slug = v=>typeof v==='string' && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(v);
@@ -37,7 +49,7 @@ export class Store {
             this.db=new DatabaseSync(file,{readOnly:true,timeout:0});
             try{
                 this.db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=0;');
-                if(this.db.prepare('PRAGMA user_version').get().user_version!==1)
+                if(this.db.prepare('PRAGMA user_version').get().user_version!==2)
                     throw new Error('Unsupported database schema.');
             }catch(e){this.db.close();throw e;}
             return;
@@ -46,10 +58,96 @@ export class Store {
         this.db=new DatabaseSync(file,{timeout:5000});
         try {
             this.db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;');
-            const v=this.db.prepare('PRAGMA user_version').get().user_version;
-            if(v!==0&&v!==1)throw new Error('Unsupported database schema.');
-            this.tx(()=>{this.db.exec(schema);this.db.exec('PRAGMA user_version=1');});
+            this.tx(()=>{
+                const v=this.get('PRAGMA user_version').user_version;
+                if(![0,1,2].includes(v))throw new Error('Unsupported database schema.');
+                this.db.exec(schema);
+                // Fail closed on unsupported schema drift, rather than guessing
+                // how duplicate literal keys or orphaned children should be repaired.
+                const pk=this.all('PRAGMA table_info(sensors)').filter(c=>c.pk);
+                if(pk.length!==1||pk[0].name!=='sensor_id')
+                    throw new Error('Unexpected sensor primary key; inspect database before migration.');
+                if(v<2){
+                    this.migrateSensorIdentities();
+                    this.db.exec('PRAGMA user_version=2');
+                }
+            });
         } catch(e) {this.db.close();throw e;}
+    }
+    // Run under the initialization write transaction. Keep a private snapshot
+    // of each changed group, including history beyond the rolling live limit.
+    migrateSensorIdentities(){
+        this.db.exec(`CREATE TABLE IF NOT EXISTS sensor_identity_archive (
+            canonical_id TEXT PRIMARY KEY, migrated_at TEXT NOT NULL, snapshot_json TEXT NOT NULL
+        )`);
+        const groups=new Map();
+        for(const row of this.all('SELECT * FROM sensors ORDER BY sensor_id')){
+            const id=canonicalSensorId(row.sensor_id);
+            if(!validSensorId(id))throw new Error('Invalid stored sensor identity; inspect database before migration.');
+            if(!groups.has(id))groups.set(id,[]);
+            groups.get(id).push(row);
+        }
+        let changed=false;
+        for(const [id,rows] of groups){
+            if(rows.length===1&&rows[0].sensor_id===id)continue;
+            changed=true;
+            const ids=rows.map(r=>r.sensor_id);
+            const records={sensors:rows};
+            for(const table of sensorChildren)
+                records[table]=ids.flatMap(old=>this.all(`SELECT * FROM ${table} WHERE sensor_id=?`,old));
+            this.run('INSERT INTO sensor_identity_archive VALUES(?,?,?)',id,time(),JSON.stringify(records));
+            // Prefer named administrative metadata, then canonical spelling.
+            const ranked=[...rows].sort((a,b)=>Number(isAssigned(b))-Number(isAssigned(a))||
+                Number(b.sensor_id===id)-Number(a.sensor_id===id));
+            const preferred=ranked[0];
+            const field=k=>ranked.find(r=>r[k]!==null)?.[k]??null;
+            const observed=[...rows].sort((a,b)=>(b.last_seen??'').localeCompare(a.last_seen??''))[0];
+            this.run(`INSERT INTO sensors(sensor_id,name,hardware_family) VALUES(?,?,?)
+                ON CONFLICT(sensor_id) DO NOTHING`,id,preferred.name,preferred.hardware_family);
+            this.run(`UPDATE sensors SET name=?,hardware_family=?,hardware_revision=?,firmware_version=?,
+                packet_version=?,decoder_profile=?,first_seen=?,last_seen=?,last_wind=?,last_heartbeat=?,
+                last_gateway_id=?,total_readings=? WHERE sensor_id=?`,
+                isAssigned(preferred)?preferred.name:'Unassigned '+id,preferred.hardware_family,
+                field('hardware_revision'),field('firmware_version'),observed.packet_version,observed.decoder_profile,
+                earliest(rows.map(r=>r.first_seen)),latest(rows.map(r=>r.last_seen)),
+                latest(rows.map(r=>r.last_wind)),latest(rows.map(r=>r.last_heartbeat)),
+                observed.last_gateway_id,rows.reduce((sum,r)=>sum+r.total_readings,0),id);
+            const location=ranked.map(r=>records.sensor_locations.find(l=>l.sensor_id===r.sensor_id)).find(Boolean);
+            if(location)this.run(`INSERT INTO sensor_locations VALUES(?,?,?) ON CONFLICT(sensor_id)
+                DO UPDATE SET latitude=excluded.latitude,longitude=excluded.longitude`,id,location.latitude,location.longitude);
+            for(const old of ids.filter(old=>old!==id)){
+                // Membership is a set; history and legacy mapping keys are not.
+                this.run(`INSERT INTO collection_members SELECT collection_id,? FROM collection_members WHERE sensor_id=?
+                    ON CONFLICT(collection_id,sensor_id) DO NOTHING`,id,old);
+                this.run('DELETE FROM collection_members WHERE sensor_id=?',old);
+                for(const table of ['sensor_firmware_history','legacy_sensor_aliases','sensor_readings'])
+                    this.run(`UPDATE ${table} SET sensor_id=? WHERE sensor_id=?`,id,old);
+                this.run(`INSERT INTO sensor_gateways SELECT ?,gateway_id,first_seen,last_seen,packet_count,last_rssi,last_snr
+                    FROM sensor_gateways WHERE sensor_id=? ON CONFLICT(sensor_id,gateway_id) DO UPDATE SET
+                    first_seen=min(sensor_gateways.first_seen,excluded.first_seen),
+                    last_rssi=CASE WHEN excluded.last_seen>sensor_gateways.last_seen THEN excluded.last_rssi ELSE sensor_gateways.last_rssi END,
+                    last_snr=CASE WHEN excluded.last_seen>sensor_gateways.last_seen THEN excluded.last_snr ELSE sensor_gateways.last_snr END,
+                    last_seen=max(sensor_gateways.last_seen,excluded.last_seen),
+                    packet_count=sensor_gateways.packet_count+excluded.packet_count`,id,old);
+                this.run('DELETE FROM sensor_gateways WHERE sensor_id=?',old);
+                this.run('DELETE FROM sensors WHERE sensor_id=?',old);
+            }
+            this.run(`DELETE FROM sensor_readings WHERE sensor_id=? AND reading_id NOT IN
+                (SELECT reading_id FROM sensor_readings WHERE sensor_id=? ORDER BY received_at DESC,reading_id DESC LIMIT 100)`,id,id);
+        }
+        // SQLite binary primary key already rejects identical strings. Also
+        // reject noncanonical native spellings at the database boundary.
+        this.db.exec(`CREATE TRIGGER IF NOT EXISTS sensor_native_id_insert BEFORE INSERT ON sensors
+            WHEN NEW.sensor_id IS NULL OR NEW.sensor_id GLOB '*[^A-Za-z0-9:._-]*' OR
+                (lower(substr(trim(NEW.sensor_id),1,9))='nrf52840:' AND
+                 (NEW.sensor_id<>lower(trim(NEW.sensor_id)) OR length(NEW.sensor_id)<>25 OR
+                  substr(NEW.sensor_id,10) GLOB '*[^0-9a-f]*'))
+            BEGIN SELECT RAISE(ABORT,'noncanonical sensor identity'); END;
+            CREATE TRIGGER IF NOT EXISTS sensor_identity_immutable BEFORE UPDATE OF sensor_id ON sensors
+            WHEN NEW.sensor_id IS NOT OLD.sensor_id
+            BEGIN SELECT RAISE(ABORT,'sensor identity is immutable'); END;`);
+        if(this.all('PRAGMA foreign_key_check').length)throw new Error('Sensor identity migration failed foreign-key check.');
+        if(changed){this.bump();this.assertManifestSize();}
     }
     close(){this.db.close();}
     tx(fn) {
@@ -109,6 +207,7 @@ export class Store {
     sensorList(){return this.all('SELECT s.*,l.latitude,l.longitude FROM sensors s LEFT JOIN sensor_locations l USING(sensor_id) ORDER BY s.sensor_id');}
     sensorMetadata(id){return this.get('SELECT s.*,l.latitude,l.longitude FROM sensors s LEFT JOIN sensor_locations l USING(sensor_id) WHERE s.sensor_id=?',id);}
     registerSensor({id,name,hardware_revision,firmware_version,latitude,longitude},now=time()) {
+        id=canonicalSensorId(id);
         if(!validSensorId(id)||!text(name)|| (hardware_revision!==undefined&&!optional(hardware_revision)) ||
             (firmware_version!==undefined&&!optional(firmware_version)))throw new Error('Invalid sensor metadata.');
         const locationProvided=latitude!==undefined||longitude!==undefined;
@@ -127,10 +226,10 @@ export class Store {
             const locationChanged=lat!==(prev?.latitude??null)||lon!==(prev?.longitude??null);
             if(!prev){
                 if(this.get('SELECT COUNT(*) n FROM sensors').n>=MAX_SENSORS)throw new Error('Sensor registry capacity reached.');
-                this.run('INSERT INTO sensors(sensor_id,name,hardware_family,hardware_revision,firmware_version) VALUES(?,?,?,?,?)',id,name,id.split(':')[0],rev,fw);
-            }else{
-                this.run('UPDATE sensors SET name=?,hardware_revision=?,firmware_version=? WHERE sensor_id=?',name,rev,fw,id);
             }
+            this.run(`INSERT INTO sensors(sensor_id,name,hardware_family,hardware_revision,firmware_version) VALUES(?,?,?,?,?)
+                ON CONFLICT(sensor_id) DO UPDATE SET name=excluded.name,hardware_revision=excluded.hardware_revision,
+                firmware_version=excluded.firmware_version`,id,name,id.split(':')[0],rev,fw);
             if(locationChanged){
                 if(lat===null)this.run('DELETE FROM sensor_locations WHERE sensor_id=?',id);
                 else this.run('INSERT INTO sensor_locations(sensor_id,latitude,longitude) VALUES(?,?,?) ON CONFLICT(sensor_id) DO UPDATE SET latitude=excluded.latitude,longitude=excluded.longitude',id,lat,lon);
@@ -138,6 +237,17 @@ export class Store {
             if(!prev||prev.name!==name||locationChanged){this.bump();this.assertManifestSize();}
             if(fw!==(prev?.firmware_version??null))this.run('INSERT INTO sensor_firmware_history(sensor_id,observed_at,firmware_version,packet_version,decoder_profile) VALUES(?,?,?,?,?)',
                 id,now,fw,prev?.packet_version??null,prev?.decoder_profile??null);
+        });
+    }
+    deleteSensor(id){
+        if(!validSensorId(id))throw new Error('Invalid sensor ID.');
+        return this.tx(()=>{
+            if(!this.knownSensor(id))return false;
+            for(const table of sensorChildren)this.run(`DELETE FROM ${table} WHERE sensor_id=?`,id);
+            this.run('DELETE FROM sensor_identity_archive WHERE canonical_id=?',id);
+            this.run('DELETE FROM sensors WHERE sensor_id=?',id);
+            this.bump();
+            return true;
         });
     }
     registerAlias({gateway_id,group,sensor_number,sensor_id,profile='legacy-v1-1based'}) {
@@ -229,6 +339,7 @@ export class Store {
             if(e.profile==='legacy-v1-0based')e.switch++;
             if(e.switch<1||e.switch>6)fail('invalid_packet');
         }
+        e.sensorId=canonicalSensorId(e.sensorId);
         const prev=this.get('SELECT firmware_version FROM sensors WHERE sensor_id=?',e.sensorId);
         if(!prev&&e.legacy)fail('unresolved_legacy');
         e.firmwareVersion=prev?.firmware_version??null;
@@ -245,23 +356,30 @@ export class Store {
             this.run('DELETE FROM gateway_serendipity WHERE gateway_id=? AND event_id NOT IN (SELECT event_id FROM gateway_serendipity WHERE gateway_id=? ORDER BY event_id DESC LIMIT 100)',gateway,gateway);
             return e;
         }
-        let prev=this.get('SELECT * FROM sensors WHERE sensor_id=?',e.sensorId);
+        e={...e,sensorId:canonicalSensorId(e.sensorId)};
+        if(!validSensorId(e.sensorId))fail('invalid_packet');
+        const prev=this.get('SELECT * FROM sensors WHERE sensor_id=?',e.sensorId);
         if(!prev){
             if(e.legacy)fail('unresolved_legacy');
             if(this.get('SELECT COUNT(*) n FROM sensors').n>=MAX_SENSORS)fail('rate_limited');
-            this.run('INSERT INTO sensors(sensor_id,name,hardware_family) VALUES(?,?,?)',
-                e.sensorId,'Unassigned '+e.sensorId,'nrf52840');
-            this.bump();this.assertManifestSize();
-            prev=this.get('SELECT * FROM sensors WHERE sensor_id=?',e.sensorId);
         }
-        if(prev.packet_version!==e.packetVersion||prev.decoder_profile!==e.profile)
+        // An observation can create a sensor, but its conflict path updates
+        // operational fields only. Name, revision, firmware and coordinates
+        // remain under administrative control.
+        this.run(`INSERT INTO sensors(sensor_id,name,hardware_family,first_seen,last_seen,last_wind,
+            last_heartbeat,last_gateway_id,packet_version,decoder_profile,total_readings)
+            VALUES(?,?,?,?,?,?,?,?,?,?,1)
+            ON CONFLICT(sensor_id) DO UPDATE SET first_seen=COALESCE(sensors.first_seen,excluded.first_seen),
+            last_seen=excluded.last_seen,last_wind=COALESCE(excluded.last_wind,sensors.last_wind),
+            last_heartbeat=COALESCE(excluded.last_heartbeat,sensors.last_heartbeat),
+            last_gateway_id=excluded.last_gateway_id,packet_version=excluded.packet_version,
+            decoder_profile=excluded.decoder_profile,total_readings=sensors.total_readings+1`,
+            e.sensorId,'Unassigned '+e.sensorId,e.sensorId.split(':')[0],now,now,
+            e.kind==='wind'?now:null,e.kind==='heartbeat'?now:null,gateway,e.packetVersion,e.profile);
+        if(!prev){this.bump();this.assertManifestSize();}
+        if((prev?.packet_version??null)!==e.packetVersion||(prev?.decoder_profile??null)!==e.profile)
             this.run('INSERT INTO sensor_firmware_history(sensor_id,observed_at,firmware_version,packet_version,decoder_profile) VALUES(?,?,?,?,?)',
                 e.sensorId,now,e.firmwareVersion,e.packetVersion,e.profile);
-        this.run(`UPDATE sensors SET first_seen=COALESCE(first_seen,?),last_seen=?,
-            last_wind=CASE WHEN ?='wind' THEN ? ELSE last_wind END,
-            last_heartbeat=CASE WHEN ?='heartbeat' THEN ? ELSE last_heartbeat END,
-            last_gateway_id=?,packet_version=?,decoder_profile=?,total_readings=total_readings+1 WHERE sensor_id=?`,
-            now,now,e.kind,now,e.kind,now,gateway,e.packetVersion,e.profile,e.sensorId);
         this.run('UPDATE gateways SET last_seen=?,last_packet=? WHERE gateway_id=?',now,now,gateway);
         this.run(`INSERT INTO sensor_gateways(sensor_id,gateway_id,first_seen,last_seen,last_rssi,last_snr) VALUES(?,?,?,?,?,?)
             ON CONFLICT(sensor_id,gateway_id) DO UPDATE SET last_seen=excluded.last_seen,packet_count=packet_count+1,

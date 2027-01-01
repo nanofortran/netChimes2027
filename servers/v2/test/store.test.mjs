@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { join } from 'node:path';
 import { Store, hashBearer } from '../store.mjs';
+import { DatabaseSync } from 'node:sqlite';
 import { decodeIngress } from '../protocol.mjs';
 
 function gateway(s){
@@ -158,4 +159,121 @@ test('optional public sensor coordinates, migration of existing data, validation
     assert.equal(s.version(),originalVersion+3);
     assert.deepEqual(live.manifest().sensors,[{id:sensor,name}]);
     assert.equal(s.history(sensor).length,2);
+});
+
+test('canonical ID, independent writers, wind and heartbeat preserve metadata and one registry row',t=>{
+    const dir=fs.mkdtempSync(join(os.tmpdir(),'nc-identity-'));
+    t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+    const file=join(dir,'db.sqlite'),a=new Store(file),b=new Store(file);
+    t.after(()=>{a.close();b.close();});
+    const g=gateway(a),g2=gateway(b);
+    a.registerSensor({id:' NRF52840:0123456789ABCDEF ',name:'Prototype sensor',
+        hardware_revision:'rev A',firmware_version:'v2',latitude:42,longitude:-78});
+    a.setCollection({id:'prototype',name:'Prototype',category:'site',members:[sensor]});
+    const v=a.version();
+    // Both ingress paths may resolve before the background persistence writes.
+    const e1=a.resolveIngress(g.session,decodeIngress(wind));
+    const e2=b.resolveIngress(g2.session,decodeIngress(heart));
+    assert.equal(a.persistBatch([{kind:'observation',session:g.session,event:e1,raw:JSON.stringify(wind),at:instant(1)}]).written,1);
+    assert.equal(b.persistBatch([{kind:'observation',session:g2.session,event:e2,raw:JSON.stringify(heart),at:instant(2)}]).written,1);
+    assert.equal(a.sensorList().length,1);assert.equal(a.version(),v);
+    const row=a.sensorMetadata(sensor);
+    assert.equal(row.name,'Prototype sensor');assert.equal(row.hardware_revision,'rev A');
+    assert.equal(row.firmware_version,'v2');assert.equal(row.latitude,42);
+    assert.equal(row.total_readings,2);assert.equal(row.last_heartbeat,instant(2));
+    assert.deepEqual(a.manifest().collections[0].members,[sensor]);
+    assert.throws(()=>a.run('INSERT INTO sensors(sensor_id,name,hardware_family) VALUES(?,?,?)',sensor,'duplicate','nrf52840'));
+    for(const invalid of ['NRF52840:0123456789ABCDEF','nrf52840:0123456789ABCDEF',' '+sensor,sensor+'\t',null])
+        assert.throws(()=>a.run('INSERT INTO sensors(sensor_id,name,hardware_family) VALUES(?,?,?)',invalid,'duplicate','nrf52840'));
+    assert.throws(()=>a.run('UPDATE sensors SET sensor_id=? WHERE sensor_id=?','legacy:new',sensor));
+});
+
+test('v1 migration merges equivalent native IDs, archives original rows, preserves relations and is idempotent',t=>{
+    const dir=fs.mkdtempSync(join(os.tmpdir(),'nc-migrate-'));
+    t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+    const file=join(dir,'db.sqlite');let s=new Store(file);
+    const g=gateway(s),g2=gateway(s);
+    const variant=' NRF52840:0123456789ABCDEF ';
+    for(let i=0;i<70;i++)send(s,g,wind,instant(i));
+    s.setCollection({id:'a',name:'A',category:'site',members:[sensor]});
+    s.setCollection({id:'b',name:'B',category:'site',members:[]});
+    // Build a historical v1 state using its permissive TEXT primary key.
+    s.db.exec('DROP TRIGGER sensor_native_id_insert; DROP TRIGGER sensor_identity_immutable; DROP TABLE sensor_identity_archive; PRAGMA user_version=1');
+    s.run(`INSERT INTO sensors(sensor_id,name,hardware_family,hardware_revision,firmware_version,
+        first_seen,last_seen,last_heartbeat,last_gateway_id,packet_version,decoder_profile,total_readings)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,variant,'Prototype sensor','nrf52840','rev A','v2',
+        instant(0),instant(139),instant(139),g2.id,2,'compact-v2',70);
+    s.run('INSERT INTO sensor_locations VALUES(?,?,?)',variant,42,-78);
+    s.run('INSERT INTO collection_members VALUES(?,?)','a',variant);
+    s.run('INSERT INTO collection_members VALUES(?,?)','b',variant);
+    s.run('INSERT INTO legacy_sensor_aliases VALUES(?,?,?,?,?)',g.id,1,2,variant,'legacy-v1-1based');
+    s.run('INSERT INTO sensor_firmware_history(sensor_id,observed_at,firmware_version) VALUES(?,?,?)',variant,instant(70),'v2');
+    s.run('INSERT INTO sensor_gateways VALUES(?,?,?,?,?,?,?)',variant,g.id,instant(70),instant(138),35,-50,4);
+    s.run('INSERT INTO sensor_gateways VALUES(?,?,?,?,?,?,?)',variant,g2.id,instant(71),instant(139),35,-60,5);
+    for(let i=70;i<140;i++)s.run(`INSERT INTO sensor_readings(sensor_id,gateway_id,received_at,kind,temperature,humidity,lux,voltage,raw_json)
+        VALUES(?,?,?,?,?,?,?,?,?)`,variant,i%2?g2.id:g.id,instant(i),'heartbeat',1,2,3,4,'{}');
+    const v=s.version();s.close();
+    s=new Store(file);
+    assert.equal(s.get('PRAGMA user_version').user_version,2);
+    assert.equal(s.sensorList().length,1);assert.equal(s.version(),v+1);
+    const r=s.sensorMetadata(sensor);
+    assert.equal(r.name,'Prototype sensor');assert.equal(r.hardware_revision,'rev A');
+    assert.equal(r.firmware_version,'v2');assert.equal(r.latitude,42);assert.equal(r.total_readings,140);
+    assert.equal(r.first_seen,instant(0));assert.equal(r.last_seen,instant(139));
+    assert.equal(r.last_wind,instant(69));assert.equal(r.last_heartbeat,instant(139));
+    assert.equal(r.last_gateway_id,g2.id);assert.equal(s.history(sensor).length,100);
+    assert.equal(s.history(sensor).at(-1).received_at,instant(40));
+    assert.deepEqual(s.manifest().collections.map(c=>c.members),[[sensor],[sensor]]);
+    assert.equal(s.get('SELECT sensor_id FROM legacy_sensor_aliases').sensor_id,sensor);
+    assert.equal(s.get('SELECT COUNT(*) n FROM sensor_firmware_history').n,2);
+    assert.equal(s.diagnostics(g.id).links[0].packet_count,105);
+    assert.equal(s.diagnostics(g.id).links[0].last_rssi,-50);
+    assert.equal(s.diagnostics(g2.id).links[0].packet_count,35);
+    const archive=JSON.parse(s.get('SELECT snapshot_json FROM sensor_identity_archive').snapshot_json);
+    assert.equal(archive.sensors.length,2);assert.equal(archive.sensor_readings.length,140);
+    assert.equal(s.all('PRAGMA foreign_key_check').length,0);
+    s.close();s=new Store(file);t.after(()=>s.close());
+    assert.equal(s.version(),v+1);assert.equal(s.history(sensor).length,100);
+    assert.equal(s.get('SELECT COUNT(*) n FROM sensor_identity_archive').n,1);
+});
+
+test('migration does not collapse case-sensitive non-native IDs',t=>{
+    const s=new Store();t.after(()=>s.close());
+    s.registerSensor({id:'legacy:AbC',name:'A'});
+    s.registerSensor({id:'legacy:abc',name:'B'});
+    assert.equal(s.sensorList().length,2);
+});
+
+
+test('unsupported literal duplicate schema fails closed and leaves original records unchanged',t=>{
+    const dir=fs.mkdtempSync(join(os.tmpdir(),'nc-drift-'));
+    t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+    const file=join(dir,'db.sqlite'),raw=new DatabaseSync(file);
+    fs.chmodSync(file,0o600);
+    raw.exec('CREATE TABLE sensors(sensor_id TEXT,name TEXT,hardware_family TEXT); PRAGMA user_version=1');
+    raw.prepare('INSERT INTO sensors VALUES(?,?,?)').run(sensor,'Prototype','nrf52840');
+    raw.prepare('INSERT INTO sensors VALUES(?,?,?)').run(sensor,'Unassigned','nrf52840');
+    raw.close();
+    assert.throws(()=>new Store(file),/Unexpected sensor primary key/);
+    const check=new DatabaseSync(file,{readOnly:true});t.after(()=>check.close());
+    assert.equal(check.prepare('PRAGMA user_version').get().user_version,1);
+    assert.equal(check.prepare('SELECT COUNT(*) n FROM sensors').get().n,2);
+    assert.equal(check.prepare("SELECT COUNT(*) n FROM sqlite_master WHERE name='sensor_identity_archive'").get().n,0);
+});
+
+test('migration rolls back all changes if a dependent record violates foreign keys',t=>{
+    const dir=fs.mkdtempSync(join(os.tmpdir(),'nc-migration-rollback-'));
+    t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+    const file=join(dir,'db.sqlite'),s=new Store(file);
+    s.registerSensor({id:sensor,name:'Prototype'});
+    s.db.exec('DROP TRIGGER sensor_native_id_insert; DROP TRIGGER sensor_identity_immutable; DROP TABLE sensor_identity_archive; PRAGMA user_version=1; PRAGMA foreign_keys=OFF;');
+    s.run('INSERT INTO sensors(sensor_id,name,hardware_family) VALUES(?,?,?)',sensor.toUpperCase(),'Unassigned','nrf52840');
+    s.run('INSERT INTO sensor_locations VALUES(?,?,?)','legacy:missing',42,-78);
+    const v=s.version();s.close();
+    assert.throws(()=>new Store(file),/foreign-key check/);
+    const check=new DatabaseSync(file,{readOnly:true});t.after(()=>check.close());
+    assert.equal(check.prepare('PRAGMA user_version').get().user_version,1);
+    assert.equal(check.prepare('SELECT COUNT(*) n FROM sensors').get().n,2);
+    assert.equal(check.prepare('SELECT manifest_version FROM network_metadata').get().manifest_version,v);
+    assert.equal(check.prepare("SELECT COUNT(*) n FROM sqlite_master WHERE name='sensor_identity_archive'").get().n,0);
 });

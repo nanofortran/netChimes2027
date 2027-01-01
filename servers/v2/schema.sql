@@ -10,6 +10,8 @@ CREATE TABLE IF NOT EXISTS gateways (
     registered_at TEXT NOT NULL, last_connected TEXT, last_seen TEXT, last_packet TEXT,
     last_serendipity TEXT, serendipity_count INTEGER NOT NULL DEFAULT 0
 );
+-- The binary primary key enforces exact identity uniqueness. Store startup
+-- migration v2 also installs native-ID normalization and immutability guards.
 CREATE TABLE IF NOT EXISTS sensors (
     sensor_id TEXT PRIMARY KEY, name TEXT NOT NULL, hardware_family TEXT NOT NULL,
     hardware_revision TEXT, firmware_version TEXT, packet_version INTEGER, decoder_profile TEXT,

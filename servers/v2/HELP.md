@@ -138,6 +138,92 @@ The upgrade creates an additive SQLite location table on startup. Back
 up the existing private database with both v2 services stopped, then
 restart both after installing the updated release.
 
+## Sensor identity repair and removal
+
+The supported database already keys sensors by their full unique ID, not
+by their display name or receiving gateway. Native IDs are canonical
+`nrf52840:<16 lowercase hexadecimal digits>`. Exact duplicate keys cannot
+exist in the standard schema. If the dashboard appears to show two copies,
+inspect the actual stored bytes before assuming they are identical:
+
+```sh
+sudo -u netchimes-server-v2 sqlite3 -readonly /var/lib/netchimes-server-v2/data/netchimes.sqlite \
+  "PRAGMA user_version; PRAGMA table_info(sensors); SELECT quote(sensor_id),hex(sensor_id),name,last_seen FROM sensors ORDER BY sensor_id;"
+```
+
+Use the actual configured database path if different. This is a read-only
+query, requiring the SQLite CLI; it returns no gateway credentials. Compare
+the results with the dashboard and verify the event and admin services use
+the same database. If exact duplicate IDs exist or the table lacks its
+expected primary key, do not attempt an ad hoc deletion or upgrade;
+preserve the database and investigate the schema.
+
+For supported schema versions 0/1, the first writable store startup
+performs a single transactional migration to version 2. Equivalent native
+IDs differing by case or surrounding whitespace are consolidated. Other
+namespaces remain case-sensitive; the migration never assumes that an
+unrelated legacy alias or different hardware ID is the same device.
+A named record takes priority over the generated unassigned name; ties
+prefer canonical spelling, then binary ID order. Non-null metadata is
+retained in priority order (coordinates stay paired); the earliest first
+seen, latest activity, cumulative counts and union of collection memberships
+are retained. The latest 100 observations by receipt time remain live;
+all original rows and dependent records for changed identity groups
+(including conflicting metadata and older readings) are preserved as JSON
+in the private `sensor_identity_archive` table, not the public manifest.
+Legacy mappings, firmware history and gateway links are remapped.
+The migration is idempotent and rolls back on error. A missing primary key,
+invalid stored identity, or foreign-key failure blocks migration rather
+than guessing at data repair.
+
+Upgrade procedure:
+
+1. Stop both `netchimes-server-v2.service` and `netchimes-admin-v2.service`.
+2. Optionally run the installed `netchimes-backup-v2.service` for an
+   additional full backup of private configuration and credentials.
+3. Run `sudo bash install.sh`. On an existing installation it verifies
+   both services are stopped and saves an integrity-checked, private
+   SQLite snapshot paired with the previous release in
+   `/opt/netchimes-server-v2/rollback/<new-release>/`. This snapshot is
+   outside the daily backup rotation and is retained. The automated
+   snapshot/rollback supports the default DB path in both environment
+   files; a customized path requires a separately planned manual upgrade.
+4. Start both services. Check both journals, refresh the admin dashboard,
+   verify the named sensor, history and memberships, and confirm wind and
+   heartbeat events persist.
+
+To revert the installed server and the matching pre-upgrade database:
+
+```sh
+sudo bash /opt/netchimes-server-v2/current/rollback.sh --restore-database
+```
+
+This explicitly restores the older database schema and previous release.
+The script stops both services and the backup job, saves a separate
+private recovery snapshot of the database being displaced, and switches
+the release only after restoring and checking the pre-upgrade database.
+It starts both services again and resumes the backup timer if it had
+been active. Changes since the upgrade (including observations, deletions,
+metadata and enrollment changes) are not in the restored active database;
+they remain in the recovery snapshot. Authentication files, TLS and
+environment settings are not reverted. Check both service journals.
+If rollback fails, inspect the message and retained snapshots before
+restarting anything. The Git branch
+`rollback/pre-server-identity-2027-01-01` also preserves the prior source
+revision (including the mixed-CRC update); checking it out alone does not
+reverse an SQLite migration.
+
+To intentionally remove a sensor, select **Sensors → Edit Metadata →
+Delete sensor** and confirm its ID and name. Associated metadata,
+readings, firmware history, gateway links, legacy mappings, memberships
+and migration archive are removed from the active database, with an
+administrator audit entry. Existing backups are unaffected. Collections
+and gateways remain. An active native sensor can immediately reappear
+as unassigned when it next sends a valid wind or heartbeat observation
+(or an accepted observation is still queued); power it off first if
+you want its listing to remain absent. Legacy sensors need a new mapping
+before future packets can be resolved.
+
 ## First bench test and troubleshooting
 
 1. Verify node and npm versions, then run the installer/preflight.

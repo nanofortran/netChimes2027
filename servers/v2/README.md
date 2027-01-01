@@ -237,16 +237,25 @@ record into stdin and complete with Ctrl-D. Never paste a bearer key.
 
 ### 5. Upgrade
 
+**Sensor identity migration (SQLite schema version 2).** Stop both v2
+services before installing; the installer saves a verified private database
+snapshot and retains the previous release before switching code.
+See [HELP.md](HELP.md) for the migration procedure, diagnostics and rollback.
+The gateway and listener wire protocol is unchanged.
+
 Before upgrading back up the database consistently (including uncheckpointed
 WAL transactions; use a proper SQLite backup or stop both services first)
 and preserve the TLS/auth files and environment settings separately.
 From the repository root:
 
 ```sh
-git pull
+git pull --ff-only
 cd servers/v2
+sudo systemctl stop netchimes-server-v2.service netchimes-admin-v2.service
+# Optional additional full backup (if the backup unit is installed):
+# sudo systemctl start netchimes-backup-v2.service
 sudo bash install.sh
-sudo systemctl restart netchimes-server-v2.service netchimes-admin-v2.service
+sudo systemctl start netchimes-server-v2.service netchimes-admin-v2.service
 ```
 
 The installer builds and tests before switching the selected release;
@@ -254,8 +263,16 @@ it does not restart a running process or overwrite existing environment
 files, database or credentials. Coordinate upgrades/restarts during
 a maintenance window. For future schema changes, follow version-specific
 migration instructions before restarting; selecting older code is not
-a database rollback. Previous release directories are retained, but
-do not delete the active release or persistent state.
+a database rollback. For this revision, use:
+
+```sh
+sudo bash /opt/netchimes-server-v2/current/rollback.sh --restore-database
+```
+
+This restores both the previous installed release and its pre-upgrade DB.
+Later database changes are retained separately in a recovery snapshot,
+not in the restored database. See HELP.md for scope and recovery details.
+Do not delete retained release directories or private rollback snapshots.
 
 **Validation so far:** shell and service-unit syntax, local SQLite and
 worker tests and loopback HTTPS tests. The installer, systemd lifecycle,

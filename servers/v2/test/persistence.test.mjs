@@ -128,3 +128,39 @@ test('background ordered batches retain latest 100 readings on graceful close',a
     assert.equal(reader.sensorList()[0].total_readings,105);
     assert.equal(reader.history(sensor).at(-1).received_at,new Date(Date.UTC(2026,11,21,0,0,5)).toISOString());
 });
+
+test('two simultaneous background writers discover a native sensor once and preserve a subsequent rename',async t=>{
+    const dir=fs.mkdtempSync(join(os.tmpdir(),'netchimes-concurrent-')),file=join(dir,'data.sqlite');
+    const admin=new Store(file);
+    const a=new BackgroundWriter(file,{flushMs:60000}),b=new BackgroundWriter(file,{flushMs:60000});
+    t.after(async()=>{await Promise.all([a.close(),b.close()]);admin.close();fs.rmSync(dir,{recursive:true,force:true});});
+    const sessions=Array.from({length:2},()=>{
+        const id=randomUUID(),key=randomBytes(32).toString('hex');
+        admin.registerGateway({gateway_id:id,key_hash:hashBearer(key)});
+        return admin.authenticate(id,key);
+    });
+    await Promise.all([a.start(),b.start()]);
+    const version=admin.version();
+    const enqueueBoth=()=>{
+        for(const [i,writer] of [a,b].entries()){
+            const packet=i===0?wind:heart,session=sessions[i];
+            assert(writer.enqueue({kind:'observation',session,
+                event:admin.resolveIngress(session,decodeIngress(packet)),raw:JSON.stringify(packet),at:stamp}));
+        }
+    };
+    enqueueBoth();assert.equal(admin.sensorList().length,0);
+    a.flush();b.flush();
+    await until(()=>a.snapshot().pending===0&&b.snapshot().pending===0);
+    assert.equal(a.snapshot().failed+b.snapshot().failed,0);
+    assert.equal(admin.sensorList().length,1);assert.equal(admin.version(),version+1);
+    assert.equal(admin.history(sensor).length,2);
+    admin.registerSensor({id:sensor,name:'Prototype sensor',latitude:42,longitude:-78});
+    enqueueBoth();a.flush();b.flush();
+    await until(()=>a.snapshot().pending===0&&b.snapshot().pending===0);
+    assert.equal(a.snapshot().failed+b.snapshot().failed,0);
+    assert.equal(admin.sensorList().length,1);
+    assert.equal(admin.sensorMetadata(sensor).name,'Prototype sensor');
+    assert.equal(admin.sensorMetadata(sensor).latitude,42);
+    assert.equal(admin.sensorMetadata(sensor).total_readings,4);
+    assert.equal(admin.version(),version+2);
+});

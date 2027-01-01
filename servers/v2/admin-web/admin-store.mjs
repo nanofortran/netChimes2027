@@ -1,5 +1,5 @@
 import {randomBytes,randomUUID,createHash,timingSafeEqual} from 'node:crypto';
-import {Store} from '../store.mjs';
+import {Store,canonicalSensorId} from '../store.mjs';
 import {UUID,HEX64,validSensorId} from '../protocol.mjs';
 
 const tokenPattern=/^[A-Za-z0-9_-]{43}$/;
@@ -120,7 +120,8 @@ export class AdminStore extends Store {
         });
     }
     sensorSet(record){
-        const {id,name,hardware_revision,firmware_version,latitude,longitude}=record;
+        const {name,hardware_revision,firmware_version,latitude,longitude}=record;
+        const id=canonicalSensorId(record.id);
         if(!validSensorId(id))throw new AdminError('invalid_sensor_id');
         if(!text(name))throw new AdminError('invalid_sensor_name');
         if(hardware_revision!==undefined&&!optional(hardware_revision))throw new AdminError('invalid_hardware_revision');
@@ -129,7 +130,14 @@ export class AdminStore extends Store {
             (Number.isFinite(latitude)&&latitude>=-90&&latitude<=90&&
              Number.isFinite(longitude)&&longitude>=-180&&longitude<=180)))
             throw new AdminError('invalid_sensor_coordinates');
-        this.tx(()=>{this.registerSensor(record);this.audit('sensor_set',record.id);});
+        this.tx(()=>{this.registerSensor({...record,id});this.audit('sensor_set',id);});
+    }
+    sensorDelete(id){
+        if(!validSensorId(id))invalid();
+        this.tx(()=>{
+            if(!this.deleteSensor(id))throw new AdminError('not_found',404);
+            this.audit('sensor_delete',id);
+        });
     }
     aliasAdd(record){this.tx(()=>{this.registerAlias(record);this.audit('alias_add',record.sensor_id);});}
     aliases(){return this.all('SELECT gateway_id,legacy_group AS "group",legacy_sensor AS sensor_number,sensor_id,decoder_profile AS profile FROM legacy_sensor_aliases ORDER BY gateway_id,legacy_group,legacy_sensor');}

@@ -44,13 +44,13 @@ openssl version >/dev/null || die 'OpenSSL is required for integration tests.'
 # Fixed paths only: never copy secrets, live databases, or local environment files.
 files=(
     HELP.md README.md package.json server.mjs admin.mjs hub.mjs network.mjs persistence.mjs
-    persistence-worker.mjs protocol.mjs schema.sql store.mjs backup.mjs certbot-deploy-hook.sh
+    persistence-worker.mjs protocol.mjs schema.sql store.mjs backup.mjs rollback-db.mjs rollback.sh certbot-deploy-hook.sh
     admin-web/admin-store.mjs admin-web/auth.mjs admin-web/http.mjs
     admin-web/main.mjs admin-web/setup.mjs
     admin-web/public/index.html admin-web/public/app.js admin-web/public/styles.css
     admin-web/test/admin.test.mjs
     test/hub.test.mjs test/network.test.mjs test/persistence.test.mjs
-    test/protocol.test.mjs test/store.test.mjs test/backup.test.mjs
+    test/protocol.test.mjs test/store.test.mjs test/backup.test.mjs test/rollback-db.test.mjs
 )
 units=(netchimes-server-v2.service netchimes-admin-v2.service netchimes-backup-v2.service netchimes-backup-v2.timer)
 for f in "${files[@]}" "${units[@]}" server.env.example admin.env.example; do
@@ -79,11 +79,22 @@ root_dir(){
 }
 root_dir "$APP" 0755
 root_dir "$APP/releases" 0755
+root_dir "$APP/rollback" 0700
 root_dir "$ETC" 0700
 root_dir /var/backups/netchimes-server-v2 0700
 exec 9>"$APP/.install.lock"
 flock -n 9 || die 'Another installation is in progress.'
 [[ ! -e "$APP/current" || -L "$APP/current" ]] || die 'Existing current path is not a symlink.'
+prior=
+if [[ -L "$APP/current" ]]; then
+    prior="$(readlink -e -- "$APP/current")" || die 'Current release target is missing.'
+    [[ "$(dirname -- "$prior")" == "$APP/releases" && -d "$prior" && -f "$prior/server.mjs" ]] || die 'Current target is not an installed release.'
+    root_dir "$prior" 0755
+    for unit in netchimes-server-v2.service netchimes-admin-v2.service; do
+        state="$(systemctl show --property=ActiveState --value "$unit")"
+        [[ "$state" == inactive || "$state" == failed ]] || die "Stop both server/admin services before updating: $unit"
+    done
+fi
 # Refuse to overwrite a different pre-existing service.
 for unit in "${units[@]}"; do
     expected="$(grep '^Description=' "$SOURCE/$unit")"
@@ -197,6 +208,24 @@ chmod -R go-w "$stage"
 chmod 0755 "$stage"
 # Complete initial authentication before selecting the new release.
 configure_admin_password
+# Save an exact matching pre-upgrade database before selecting new code.
+# An upgrade with customized paths must be recovered/planned explicitly.
+if [[ -n "$prior" ]]; then
+    db="$STATE/data/netchimes.sqlite"
+    for env in "$ETC/server.env" "$ETC/admin.env"; do
+        [[ "$(grep -Ec '^[[:space:]]*NETCHIMES_DB[[:space:]]*=' "$env" || true)" == 1 ]] &&
+            grep -Fxq "NETCHIMES_DB=$db" "$env" || die 'Non-default DB configuration; plan a manual database-safe upgrade.'
+    done
+    for unit in netchimes-server-v2.service netchimes-admin-v2.service; do
+        state="$(systemctl show --property=ActiveState --value "$unit")"
+        [[ "$state" == inactive || "$state" == failed ]] || die "Stop both server/admin services before taking the backup: $unit"
+    done
+    record="$APP/rollback/$(basename -- "$stage")"
+    install -d -o root -g root -m 0700 "$record"
+    snapshot="$(node "$stage/rollback-db.mjs" snapshot "$db" "$record")" || die 'Pre-upgrade database backup failed; current release unchanged.'
+    (umask 077; printf '%s\n' "$prior" > "$record/prior-release"; printf '%s\n' "$snapshot" > "$record/snapshot")
+    printf 'Protected pre-upgrade snapshot: %s\n' "$snapshot"
+fi
 for unit in "${units[@]}"; do
     install -o root -g root -m 0644 "$SOURCE/$unit" "$UNIT_DIR/$unit"
 done
@@ -207,5 +236,6 @@ published=1
 printf '\nnetChimes v2 services installed, but not started or enabled.\n'
 printf 'Release: %s\nConfiguration: %s/{server,admin}.env\nPrivate state: %s\n' "$stage" "$ETC" "$STATE"
 printf 'Next: supply trusted TLS certificate/key files; review bindings and start each service explicitly.\n'
+if [[ -n "$prior" ]]; then printf 'Rollback (includes database): sudo bash %s/current/rollback.sh --restore-database\n' "$APP"; fi
 printf 'Operator help: %s/current/HELP.md\n' "$APP"
 printf 'Optional daily backup timer installed but not enabled; see HELP.md.\n'
