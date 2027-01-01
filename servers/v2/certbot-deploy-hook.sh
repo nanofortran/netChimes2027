@@ -70,4 +70,7 @@ for name in "${names[@]}"; do
     fi
 done
 systemctl try-restart netchimes-server-v2.service netchimes-admin-v2.service
+if systemctl is-active --quiet netchimes-query-v2.service; then
+    systemctl try-restart netchimes-query-v2.service
+fi
 printf 'netChimes TLS deployment completed; active services reloaded by restart.\n'

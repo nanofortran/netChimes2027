@@ -53,6 +53,10 @@ printf 'Restoring release %s and its pre-upgrade database.\n' "$prior"
 printf 'Changes since the upgrade will not be in the restored active database; they will be saved in a separate private recovery snapshot.\n'
 timer_active=0
 if systemctl is-active --quiet "$TIMER"; then timer_active=1; systemctl stop "$TIMER"; fi
+if systemctl is-active --quiet netchimes-query-v2.service; then
+    systemctl stop netchimes-query-v2.service
+    printf "Query service stopped for database restore; restart explicitly only after confirming schema compatibility.\n"
+fi
 systemctl stop "$SERVICE" "$ADMIN" "$BACKUP"
 for unit in "$SERVICE" "$ADMIN" "$BACKUP"; do
     state="$(systemctl show --property=ActiveState --value "$unit")"

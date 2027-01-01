@@ -90,6 +90,7 @@ if [[ -L "$APP/current" ]]; then
     prior="$(readlink -e -- "$APP/current")" || die 'Current release target is missing.'
     [[ "$(dirname -- "$prior")" == "$APP/releases" && -d "$prior" && -f "$prior/server.mjs" ]] || die 'Current target is not an installed release.'
     root_dir "$prior" 0755
+    if systemctl is-active --quiet netchimes-query-v2.service; then die "Stop netchimes-query-v2.service before a live database upgrade."; fi
     for unit in netchimes-server-v2.service netchimes-admin-v2.service; do
         state="$(systemctl show --property=ActiveState --value "$unit")"
         [[ "$state" == inactive || "$state" == failed ]] || die "Stop both server/admin services before updating: $unit"
@@ -216,6 +217,7 @@ if [[ -n "$prior" ]]; then
         [[ "$(grep -Ec '^[[:space:]]*NETCHIMES_DB[[:space:]]*=' "$env" || true)" == 1 ]] &&
             grep -Fxq "NETCHIMES_DB=$db" "$env" || die 'Non-default DB configuration; plan a manual database-safe upgrade.'
     done
+    if systemctl is-active --quiet netchimes-query-v2.service; then die "Stop netchimes-query-v2.service before a live database upgrade."; fi
     for unit in netchimes-server-v2.service netchimes-admin-v2.service; do
         state="$(systemctl show --property=ActiveState --value "$unit")"
         [[ "$state" == inactive || "$state" == failed ]] || die "Stop both server/admin services before taking the backup: $unit"

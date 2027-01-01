@@ -414,6 +414,9 @@ WHERE sensor_id = ?
 
 On a serendipity event: route immediately to serendipity listeners; asynchronously update gateway last_seen, serendipity counter/time and insert/prune its separate diagnostic history. Do not update a sensor record or last valid sensor-packet time.
 
+
+**Independent public query service (implementation supplement).** The same public event fields may be retrieved from a distinct WSS endpoint (proposed port 7779), subprotocol netchimes.query.v2. The live router rejects full history requests. The query process handles manifest, latest and history; it rejects subscriptions and publishing. History selects up to 100 most recent matching retained observations per sensor, up to four registered sensors per request, oldest-first with duplicates preserved. See [Query service](../servers/v2/README-query.md) for the request/response schema and deployment limits. Retention is unchanged and the database is never exposed.
+
 ### 9.2 Operational status
 
 The following database fields reflect the most recent successfully persisted activity. Because writing is asynchronous, they may lag live activity or omit observations lost from the bounded queue.
@@ -428,7 +431,7 @@ The following database fields reflect the most recent successfully persisted act
 
 With a 30-minute inactivity heartbeat, prolonged absence of both wind and heartbeat is now diagnostically meaningful. Proposed starting alert threshold is 65 minutes (approximately two missing heartbeat intervals plus tolerance), configurable for deployment and radio loss; it indicates possible unavailability, not proof of failure. Legacy sensors without heartbeat use a different status policy. A responsive gateway can still have a radio or sensor reception problem.
 
-The private dashboard shows firmware/profile, battery voltage, readings, wind-switch distribution (exclude heartbeat and serendipity), gateway connectivity, last-seen, radio quality when available and serendipity counts. History is initially private maintenance data, not a public archive. Keep per-gateway reception counters even if future physical-transmission deduplication is enabled.
+The private dashboard shows firmware/profile, battery voltage, readings, wind-switch distribution (exclude heartbeat and serendipity), gateway connectivity, last-seen, radio quality when available and serendipity counts. Raw history and gateway attribution remain private maintenance data. Bounded public observations may be retrieved through the separate read-only query service; it is not a complete archive. Keep per-gateway reception counters even if future physical-transmission deduplication is enabled.
 
 ## 10. Client interfaces
 

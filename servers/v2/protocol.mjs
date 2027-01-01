@@ -1,5 +1,9 @@
 export const SUBPROTOCOL = 'netchimes.v2';
+export const QUERY_SUBPROTOCOL = 'netchimes.query.v2';
 export const CHANNELS = ['wind', 'heartbeat', 'serendipity'];
+export const HISTORY_CHANNELS = ['wind','heartbeat'];
+export const MAX_HISTORY_SENSORS = 4;
+export const MAX_HISTORY_LIMIT = 100;
 export const HARDWARE = /^[0-9a-f]{16}$/;
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 export const HEX64 = /^[0-9a-f]{64}$/;
@@ -23,6 +27,7 @@ const messages = {
     unknown_channel: 'Unknown event channel.',
     forbidden: 'Operation not permitted.',
     rate_limited: 'Message rate exceeded.',
+    history_unavailable: 'History could not be retrieved.',
     internal_error: 'Server could not complete the operation.'
 };
 export class ProtocolError extends Error {
@@ -117,6 +122,7 @@ export function decodeIngress(v) {
 export function parseControl(v, knownSensor) {
     const id=requestId(v);
     if (['w','h','s','data'].some(k=>own(v,k))) fail('forbidden');
+    if (v.type==='history'||(v.type==='request'&&v.request==='history')) fail('forbidden');
     if (v.type==='request' && v.request==='latest') {
         if (!keys(v,['type','request','request_id','sensors']) || !Array.isArray(v.sensors) ||
             v.sensors.length<1 || v.sensors.length>16) fail('invalid_message');
@@ -139,6 +145,36 @@ export function parseControl(v, knownSensor) {
     }
     for (const c of channels) if (!CHANNELS.includes(c)) fail('unknown_channel');
     return {action:'subscribe',id,sensors,channels};
+}
+// Read-only query connection: live subscription and publishing operations
+// are forbidden, including historical requests on the live control socket.
+export function parseQuery(v,knownSensor) {
+    const id=requestId(v);
+    if (['w','h','s','data'].some(k=>own(v,k))) fail('forbidden');
+    // 'request' is the canonical control envelope; accept the explicitly
+    // proposed shorthand as an alias, not as a separate protocol.
+    if ((v.type==='request'&&v.request==='history')||v.type==='history') {
+        const allowed=['type','request_id','sensors','channels','limit'];
+        if(v.type==='request') allowed.push('request');
+        if(!keys(v,allowed)||!Array.isArray(v.sensors)||
+            v.sensors.length<1||v.sensors.length>MAX_HISTORY_SENSORS)
+            fail('invalid_message');
+        const sensors=[...new Set(v.sensors)];
+        for(const sensor of sensors)
+            if(!validSensorId(sensor)||!knownSensor(sensor)) fail('unknown_sensor');
+        const channels=own(v,'channels')?v.channels:HISTORY_CHANNELS;
+        if(!Array.isArray(channels)||channels.length<1||channels.length>2)
+            fail('invalid_message');
+        for(const channel of channels)
+            if(!HISTORY_CHANNELS.includes(channel)) fail('unknown_channel');
+        const limit=own(v,'limit')?v.limit:MAX_HISTORY_LIMIT;
+        if(!Number.isSafeInteger(limit)||limit<1||limit>MAX_HISTORY_LIMIT)
+            fail('invalid_message');
+        return {action:'history',id,sensors,channels:[...new Set(channels)],limit};
+    }
+    if(v.type==='request'&&['manifest','latest'].includes(v.request))
+        return parseControl(v,knownSensor);
+    fail('forbidden');
 }
 export function publicEvent(e,receivedAt) {
     if (e.kind==='serendipity') return {type:'serendipity',received_at:receivedAt};

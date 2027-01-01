@@ -134,12 +134,14 @@ The proposed v2 server provides:
 - A versioned network manifest, including sensors and collections.
 - Normalization of supported legacy and current sensor packet formats.
 - SQLite-based identity, metadata and status records.
-- A private best-effort rolling history of the latest 100 persisted wind events and heartbeats combined per sensor. Live near-real-time distribution takes precedence over database writes.
+- A best-effort rolling history of the latest 100 persisted wind events and heartbeats combined per sensor, accessible as public observation fields through an independently deployed read-only query service. Live near-real-time distribution takes precedence over database writes.
 - Administrative controls for gateway enrollment, revocation, collections and diagnostics.
 
 The public event stream is intended for use by web applications, Pure Data, Max/MSP, openFrameworks, Python and other environments. A client determines how the data is mapped to its own instruments and processes; the server does not prescribe musical or visual mappings.
 
 Creative uses might include distributed wind instruments, environmentally actuated granular synthesis, generative audiovisual systems, networked installations and live performance.
+
+The experimental [public query service](servers/v2/README-query.md) uses WSS port 7779 (if available) and subprotocol netchimes.query.v2, independent of the live event service. It supports history, latest and manifest without an account. It must be installed and explicitly enabled separately.
 
 ## Development status and roadmap
 

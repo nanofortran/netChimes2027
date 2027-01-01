@@ -484,6 +484,8 @@ format version and keys. Unusual but finite environmental values are not
 rejected solely for being unusual. Ambiguous or unknown formats produce
 private errors; they never become serendipity.
 
+The separate experimental [public query service](README-query.md) supports full bounded history, latest and manifest on its own WSS port 7779, with subprotocol netchimes.query.v2. It is installed and started independently of the live router.
+
 A public listener can request the latest saved observation for one to 16
 registered sensor IDs (no wildcard), independently of its subscriptions:
 

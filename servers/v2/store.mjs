@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import { dirname } from 'node:path';
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { UUID, HEX64, validSensorId, legacyNumber, fail } from './protocol.mjs';
+import { UUID, HEX64, validSensorId, legacyNumber, fail, HISTORY_CHANNELS, MAX_HISTORY_SENSORS, MAX_HISTORY_LIMIT } from './protocol.mjs';
 
 const MAX_SENSORS = 4096;
 const MAX_COLLECTIONS = 512;
@@ -295,6 +295,32 @@ export class Store {
             return {sensor_id,observation:r?{type:'event',kind:r.kind,received_at:r.received_at,
                 data:[sensor_id,r.chime_number,r.temperature,r.humidity,r.lux,r.voltage]}:null};
         });
+    }
+    publicHistory(ids,channels,limit) {
+        // Read one consistent committed snapshot across all requested sensors.
+        // Never select raw_json, gateway_id, radio metadata or credentials.
+        if(!Array.isArray(ids)||ids.length<1||ids.length>MAX_HISTORY_SENSORS||
+            !ids.every(validSensorId)||!Array.isArray(channels)||
+            channels.length<1||channels.length>2||
+            !channels.every(c=>HISTORY_CHANNELS.includes(c))||
+            !Number.isSafeInteger(limit)||limit<1||limit>MAX_HISTORY_LIMIT)
+            fail('invalid_message');
+        const query=this.db.prepare(`SELECT received_at,kind,chime_number,temperature,humidity,lux,voltage
+            FROM sensor_readings WHERE sensor_id=? AND kind IN (?,?)
+            ORDER BY received_at DESC,reading_id DESC LIMIT ?`);
+        this.db.exec('BEGIN');
+        try {
+            const readings=ids.map(sensor_id=>{
+                if(!this.knownSensor(sensor_id))fail('unknown_sensor');
+                const observations=query.all(sensor_id,channels[0],channels.at(-1),limit)
+                    .reverse().map(r=>({type:'event',kind:r.kind,received_at:r.received_at,
+                        data:[sensor_id,r.chime_number,r.temperature,r.humidity,r.lux,r.voltage]}));
+                return {sensor_id,observations};
+            });
+            this.db.exec('COMMIT');return readings;
+        } catch(e) {
+            this.db.exec('ROLLBACK');throw e;
+        }
     }
     manifestSnapshot() {
         const version=this.version(), sensors=this.all('SELECT s.sensor_id AS id,s.name,l.latitude,l.longitude FROM sensors s LEFT JOIN sensor_locations l USING(sensor_id) ORDER BY s.sensor_id');
