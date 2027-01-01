@@ -27,8 +27,10 @@ async function main() {
         import('ws'), import('rfm9x')
     ]);
     publisher = new Publisher(config, { WebSocket, log });
-    receiver = new RadioReceiver(new rfm9x(), publisher, config, {
-        onFatal: () => { log('radio_adapter_failure'); shutdown(1); }
+    const device = new rfm9x();
+    if (typeof device.checkReceiveHealth !== 'function') { log('radio_watchdog_missing'); shutdown(1); return; }
+    receiver = new RadioReceiver(device, publisher, config, {
+        log, onFatal: () => { log('radio_adapter_failure'); shutdown(1); }
     });
     await receiver.start();
     publisher.start();

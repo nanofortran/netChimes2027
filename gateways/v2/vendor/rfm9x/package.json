@@ -1,6 +1,6 @@
 {
   "name": "rfm9x",
-  "version": "2.0.0-netchimes.1",
+  "version": "2.0.0-netchimes.2",
   "description": "Node.js module for SPI communication with RFM9x wireless modules on Raspberry Pi (e.g. Adafruit Radio Bonnet); netChimes mixed CRC receive adapter",
   "main": "rfm9x.js",
   "type": "module",

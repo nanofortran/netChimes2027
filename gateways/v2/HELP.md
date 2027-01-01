@@ -217,6 +217,17 @@ and the changed driver's receive/rearm behaviour.
   minute) for radio received, sensor, invalidDrops, rateDrops, transport sent
   and offlineDrops. Confirm the subscriber selected the relevant sensor
   and event type. Legacy packets may need an alias on the server.
+- **Radio watchdog:** inspect `radio_receive_rearmed`,
+  `radio_missed_interrupt_recovered`, `radio_repeated_missed_interrupts`,
+  `radio_health_failure`, `radio_rearm_failure` and
+  `radio_start_failure` in the service journal. Status includes
+  lastReceivedAt and lastHealthyAt. A healthy radio does not require
+  sensor traffic. Repeated faults can indicate power, wiring, SPI/GPIO
+  driver or radio hardware issues. If needed, restart only the gateway
+  service; no Pi reboot is required by the watchdog.
+- **Rollback:** `sudo bash /opt/netchimes-gateway/current/rollback.sh`
+  restores the previous installed release and restarts the service without
+  changing private enrollment/configuration.
 - **Diagnostic data missing or delayed:** database persistence is asynchronous;
   successful live transmission does not guarantee every event was stored.
   Radio metrics are optional and depend on verified driver support.

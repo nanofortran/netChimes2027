@@ -48,7 +48,7 @@ for f in HELP.md README.md package.json gateway.mjs config.mjs provision.mjs enr
     [[ -f "$SOURCE/$f" && ! -L "$SOURCE/$f" ]] || die "Incomplete checkout: $f"
 done
 [[ -d "$SOURCE/test" && ! -L "$SOURCE/test" ]] || die 'Missing gateway tests.'
-for f in package.json rfm9x.js rx-status.js README.md LICENSE; do
+for f in package.json rfm9x.js rx-status.js rx-loop.js README.md LICENSE; do
     [[ -f "$SOURCE/vendor/rfm9x/$f" && ! -L "$SOURCE/vendor/rfm9x/$f" ]] || die "Missing vendored driver: $f"
 done
 if ! compgen -G '/dev/spidev*' >/dev/null; then
@@ -130,7 +130,7 @@ for f in HELP.md README.md package.json gateway.mjs config.mjs provision.mjs enr
     install -m 0644 "$SOURCE/$f" "$stage/$f"
 done
 install -d -m 0755 "$stage/vendor/rfm9x"
-for f in package.json rfm9x.js rx-status.js README.md LICENSE; do
+for f in package.json rfm9x.js rx-status.js rx-loop.js README.md LICENSE; do
     install -m 0644 "$SOURCE/vendor/rfm9x/$f" "$stage/vendor/rfm9x/$f"
 done
 if [[ -f "$SOURCE/package-lock.json" && ! -L "$SOURCE/package-lock.json" ]]; then

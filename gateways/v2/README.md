@@ -349,15 +349,54 @@ There is one receive handler/rearm in flight; overlapping receptions
 are counted and dropped instead of accumulating software work.
 The gateway prints fixed event names and counters every 60 seconds,
 not raw payloads, server replies, endpoint strings or credentials.
-A radio adapter/rearm failure is fatal, so a process supervisor may restart
-it rather than allow silent radio failure.
+### Radio health watchdog (gateway 0.2.2)
+
+Independent of WebSocket pings and wind/sensor heartbeats, the receive
+adapter checks the RFM9x every five seconds when not engaged in a receive
+transaction. Health reads inspect hardware version (0x12), LoRa continuous
+receive mode and latched RxDone. Normal packet handling remains
+GPIO-interrupt driven; the health check never transmits or requires RF
+activity. Register and FIFO operations are serialized.
+
+- Wrong receive mode: re-arm the modem and verify mode, without restarting
+  the service.
+- Latched RxDone without a GPIO notification: read the completed frame
+  through the existing CRC-aware decoder and re-arm the GPIO monitor.
+  Three consecutive missed notifications without a successful interrupt
+  trigger a service restart, rather than relying indefinitely on polling.
+- SPI readback error, loss of LoRa mode, stalled initialization or radio
+  operation: log the fault and exit nonzero. Initialization is bounded
+  to ten seconds; radio rearm and health operations to three seconds.
+  A stalled IRQ transaction is detected by the next health check
+  once it has been outstanding for three seconds. No concurrent SPI retry
+  is issued against an unresolved operation.
+- systemd restarts only the gateway process after ten seconds. The existing
+  driver initialization pulses the radio reset pin and reopens SPI/GPIO.
+  No host reboot, protocol change, sensor firmware change or enrollment
+  is required. True persistent hardware faults may continue to fail and
+  require intervention; a frozen Node event loop or OS is outside the
+  scope of this in-process watchdog.
+
+Per-minute status includes healthChecks, healthBusy, radioRearms,
+missedInterrupts, radioFaults, radioTimeouts, lastReceivedAt and
+lastHealthyAt. Recovery events are also logged immediately with fixed fault reason codes. A silent
+network is not a fault. Missed-interrupt recovery may forward a frame
+up to one watchdog interval later; radio downtime can lose packets.
+Adapter faults alone never generate serendipity.
+
+Rollback: the existing installer retains the previous release including
+its native dependencies. Run
+`sudo bash /opt/netchimes-gateway/current/rollback.sh` to stop the service,
+select the previous release and start it again without modifying identity
+or configuration. The systemd unit is unchanged in this revision.
 
 ## Tests and next steps
 
 Run `npm test` to check credentials and file permissions, exact wire
 examples, legacy/unsupported packets, spoofing, diagnostics, rate limits,
 reconnect/backpressure, the requested TLS/subprotocol settings and radio
-receive rearming. Tests use Node's built-in test runner.
+receive rearming, serialized register probes, missed interrupts, hung SPI
+operations and bounded process recovery. Tests use Node's built-in test runner.
 
 Still to validate on the target Pi and a staged v2 server:
 

@@ -4,7 +4,7 @@ import EventEmitter from 'node:events';
 import spi from 'spi-device';
 import {RIO} from 'rpi-io';
 import usleep from 'usleep';
-import { readCompletedReception } from './rx-status.js';
+import { ReceiveLoop } from './rx-loop.js';
 
 const defaultOptions = {
     frequencyMhz: 915,
@@ -85,7 +85,7 @@ const BITMASKS = [
 export default class RFM9x extends EventEmitter {
     debug = false;
     #options;
-    #handlingRx = false;
+    #receiveLoop;
 
     #spiDevice;
     #resetGpio;
@@ -153,43 +153,24 @@ export default class RFM9x extends EventEmitter {
     }
 
     async startReceive() {
-        await this.stopReceive();
-        await this.#writeByte(REGISTERS.FIFO_ADDR_PTR, 0);
-        await this.#writeBits(REGISTERS.DIO_MAPPING_1, 2, 6, DIO0_MAPPINGS.RX_DONE);
+        if (!this.#receiveLoop) {
+            this.#receiveLoop = new ReceiveLoop({
+                readByte: address => this.#readByte(address),
+                writeByte: (address, value) => this.#writeByte(address, value),
+                readBuffer: (address, length) => this.#readBuffer(address, length),
+                setMode: mode => this.#setOperatingMode(mode),
+                mapRxDone: () => this.#writeBits(REGISTERS.DIO_MAPPING_1, 2, 6, DIO0_MAPPINGS.RX_DONE),
+                monitorStart: handler => this.#dio0Gpio.monitoringStart(handler, 'rising'),
+                monitorStop: () => this.#dio0Gpio.monitoringStop(),
+                emit: (event, packet) => this.emit(event, packet)
+            }, this.#options.frequencyMhz);
+        }
+        await this.#receiveLoop.start();
+    }
 
-        // Clear stale flags before listening, not before inspecting a packet.
-        await this.#writeByte(REGISTERS.IRQ_FLAGS, 0xFF);
-        this.#dio0Gpio.monitoringStart(async (edge) => {
-            if (edge !== 'rising' || this.#handlingRx) return;
-            this.#handlingRx = true;
-            let event, packet;
-            try {
-                // Freeze the completed reception while reading its registers.
-                // The gateway rearms after every accepted or rejected frame.
-                await this.#setOperatingMode(OP_MODES.STANDBY);
-                ({event, packet} = await readCompletedReception({
-                    readByte: address => this.#readByte(address),
-                    writeByte: (address, value) => this.#writeByte(address, value),
-                    readBuffer: (address, length) => this.#readBuffer(address, length)
-                }, this.#options.frequencyMhz));
-                if (event === null) {
-                    // A stale/spurious DIO edge is not a musical RF event.
-                    await this.#writeByte(REGISTERS.IRQ_FLAGS, 0xFF);
-                    await this.#setOperatingMode(OP_MODES.RXCONT);
-                    return;
-                }
-                await this.#writeByte(REGISTERS.IRQ_FLAGS, 0xFF);
-            } catch (error) {
-                // SPI/GPIO faults are not RF observations.
-                event = 'adapterError';
-                packet = error;
-            } finally {
-                this.#handlingRx = false;
-            }
-            this.emit(event, packet);
-        }, 'rising');
-
-        await this.#setOperatingMode(OP_MODES.RXCONT);
+    async checkReceiveHealth() {
+        if (!this.#receiveLoop) throw new Error('Radio receiver has not started');
+        return this.#receiveLoop.check();
     }
 
     async stopReceive() {
