@@ -18,6 +18,11 @@ original known-working sketch until a copy is safely retained.
 
 Unchanged radio setup: 915 MHz (US), 22 dBm TX, 125 kHz, SF7, 4/5 coding,
 8-symbol preamble, variable packet length, normal IQ and transmit CRC.
+The original v4.0 already set the transmit CRC boolean to true; the updated
+sketch explicitly names the setting `NETCHIMES_LORA_CRC_ON`, defaults it
+to true and prints the configured mode at startup. The gateway checks CRC
+when the explicit header indicates it is present. The on-air JSON is
+unchanged; no acknowledgement or retransmission is added.
 The gateway's receive-only RF settings are unchanged. Confirm regional
 regulatory compliance and the frequency of the installed module/antenna.
 INT is PIN_SERIAL2_RX; MCP inputs 0–5 active-low, with original 150 ms
@@ -28,7 +33,13 @@ The 100 kHz I2C workaround is retained.
 
 - Unique ID: factory nRF52840 FICR DEVICEID, high 32-bit word first,
   exactly 16 lowercase hex digits. The server prefixes it with `nrf52840:`.
-  No gateway-specific enrollment or group number is needed.
+  Both factory-register words are reread and formatted directly within
+  `sendObservation()` before every wind and heartbeat packet; the startup
+  print uses a separate local buffer and there is no persistent RAM copy
+  of the formatted ID. This reduces exposure to stale/corrupted identity
+  memory, but cannot guarantee correctness during unstable supply voltage
+  or prevent faults after formatting. No gateway-specific enrollment or
+  group number is needed.
 - Native wind `{"w":[id,2,switch,temperature,humidity,lux,voltage]}` and heartbeat
   `{"h":[id,2,temperature,humidity,lux,voltage]}` formats. Actual RF bytes
   are the JSON bytes only (no trailing NUL or newline).
@@ -57,24 +68,37 @@ The 100 kHz I2C workaround is retained.
   than spinning continuously. Actual low-power behavior, I2C reliability,
   timing during idle sleep and long-running operation require measurement.
 
-The original `hexNode_v3_5b` is the rollback sketch.
+For this mixed-CRC revision, preserve the **previous native v4.0** sketch,
+its `protocol.h`, board/core and library versions, and known-good compiled
+binary if available. The GitHub branch `rollback/pre-mixed-crc-2027-01-01`
+contains the exact pre-revision native source. If necessary, open a separate
+checkout of that branch and reflash the previous v4.0 using the same board
+and port. Verify its original hardware ID and wind/heartbeat receipt.
+The older legacy `hexNode_v3_5b` remains available for historical rollback,
+but its payload format is different and may require legacy mapping.
 
 ## Bench test
 
 1. Compile and flash *one* test RAK4631 using the original board/library
    configuration. Open Serial Monitor at 115200 baud; note the hardware ID.
-2. Run the enrolled v2 gateway. Confirm each physical switch, including MCP
+2. Check Serial Monitor reports `LoRa P2P: explicit header, TX CRC ON`.
+   For a controlled mixed-mode bench test only, use a known legacy CRC-free
+   transmitter or compile a separate sketch with `NETCHIMES_LORA_CRC_ON=false`;
+   restore the default CRC-on build afterwards. Verify both gateway counters.
+3. Run the enrolled v2 gateway. Confirm each physical switch, including MCP
    channel zero, produces a wind message (public switch 1 through 6).
-3. Confirm a sensor with the canonical ID `nrf52840:<hardware-id>` appears
+4. Confirm a sensor with the canonical ID `nrf52840:<hardware-id>` appears
    automatically in the admin Sensors registry. Do not create a legacy alias.
-4. Check receipt on a public v2 subscriber; verify temperature, humidity,
+5. Check receipt on a public v2 subscriber; verify temperature, humidity,
    illuminance and voltage against known values.
-5. Test repeated activations of the same switch and holding a contact.
-6. Let the sensor idle for 30 minutes; verify a heartbeat, no artificial
+6. Test repeated activations of the same switch and holding a contact.
+7. Let the sensor idle for 30 minutes; verify a heartbeat, no artificial
    wind strike, and updated last-seen. After a wind strike verify the timer
    starts again. Test another 30 minutes of inactivity.
-7. Restart/reflash and verify the hardware ID remains exactly the same.
-8. Observe RF reception, current draw, battery calibration, I2C stability,
+8. Restart/reflash and power cycle normally; verify the same hardware ID
+   appears in the startup print and in successive wind/heartbeat packets.
+   The receiver CRC counters should identify CRC-enabled observations.
+9. Observe RF reception, current draw, battery calibration, I2C stability,
    and long-duration reliability before wider deployment.
 
 See [protocol draft 0.4](../../docs/netChimes-Protocol-v2.0-Draft-0.4.md)
@@ -90,7 +114,8 @@ g++ -std=c++11 -Wall -Wextra -Werror tests/protocol_test.cpp -o /tmp/nc-protocol
 node --test tests/wire.test.mjs
 ```
 
-The host C++ test checks ID formatting, leading zeros, all six switch
+The host C++ test checks ID formatting, leading zeros, fresh volatile
+register reads and replacement of a deliberately corrupted RAM buffer, all six switch
 numbers, elapsed-time boundaries and rollover. The Node test checks
 illustrative native payloads against the actual v2 server decoder.
 Neither test builds the Arduino sketch, exercises the radio driver,

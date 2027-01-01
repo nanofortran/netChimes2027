@@ -18,7 +18,13 @@
 #define LORA_SPREADING_FACTOR 7
 #define LORA_CODINGRATE 1
 #define LORA_PREAMBLE_LENGTH 8
-#define LORA_FIX_LENGTH_PAYLOAD_ON false
+#define LORA_FIX_LENGTH_PAYLOAD_ON false // Explicit header, required for mixed CRC reception.
+// The original v4.0 already enabled transmit CRC. Make this a named,
+// observable default. Override only for a controlled compatibility bench test.
+#ifndef NETCHIMES_LORA_CRC_ON
+#define NETCHIMES_LORA_CRC_ON true
+#endif
+static_assert(!LORA_FIX_LENGTH_PAYLOAD_ON, "netChimes requires explicit LoRa headers");
 #define LORA_IQ_INVERSION_ON false
 #define TX_TIMEOUT_VALUE 3000
 
@@ -33,7 +39,6 @@ static Adafruit_MCP23X08 mcp;
 static Adafruit_AHTX0 aht;
 static Adafruit_Sensor *aht_humidity, *aht_temp;
 static Adafruit_VEML7700 veml;
-static char sensorId[17];
 static char txBuffer[128]; // Persistent until the asynchronous TX has completed.
 static volatile bool txBusy = false;
 static int lastStrike = -1;
@@ -88,9 +93,10 @@ void setup() {
     while (!Serial && !nc::elapsed(millis(), start, 5000)) delay(100);
 
     // Factory-programmed nRF52840 DEVICEID: low word [0], high word [1].
-    nc::hardwareId(sensorId, NRF_FICR->DEVICEID[0], NRF_FICR->DEVICEID[1]);
+    char startupId[17];
+    nc::hardwareIdFromRegisters(startupId, NRF_FICR->DEVICEID);
     Serial.print("netChimes v2 sensor ID: ");
-    Serial.println(sensorId);
+    Serial.println(startupId);
 
     lora_rak4630_init();
     RadioEvents.TxDone = OnTxDone;
@@ -104,7 +110,9 @@ void setup() {
     Radio.SetTxConfig(MODEM_LORA, TX_OUTPUT_POWER, 0, LORA_BANDWIDTH,
                       LORA_SPREADING_FACTOR, LORA_CODINGRATE,
                       LORA_PREAMBLE_LENGTH, LORA_FIX_LENGTH_PAYLOAD_ON,
-                      true, 0, 0, LORA_IQ_INVERSION_ON, TX_TIMEOUT_VALUE);
+                      NETCHIMES_LORA_CRC_ON, 0, 0, LORA_IQ_INVERSION_ON, TX_TIMEOUT_VALUE);
+    Serial.println(NETCHIMES_LORA_CRC_ON ? "LoRa P2P: explicit header, TX CRC ON" :
+                                        "LoRa P2P: explicit header, TX CRC OFF (bench only)");
     Radio.Sleep();
 
     if (!aht.begin()) waitForRepair("AHT sensor not found");
@@ -138,6 +146,11 @@ void setup() {
 // switch == 0 is internal only and denotes heartbeat, never a wind switch.
 static bool sendObservation(uint8_t switchNo) {
     if (txBusy || !environmentValid || switchNo > 6) return false;
+    // Read the factory ID anew for each attempted wind/heartbeat transmission.
+    // Only this local formatting buffer is used until JSON serialization.
+    // The asynchronous radio still owns the separate persistent txBuffer.
+    char sensorId[17];
+    nc::hardwareIdFromRegisters(sensorId, NRF_FICR->DEVICEID);
     StaticJsonDocument<256> doc;
     JsonArray data = doc.createNestedArray(switchNo ? "w" : "h");
     data.add(sensorId);

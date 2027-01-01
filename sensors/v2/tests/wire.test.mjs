@@ -17,3 +17,16 @@ test('idle heartbeat is not a wind strike', () => {
     assert.equal(result.kind, 'heartbeat');
     assert.deepEqual(result.data, ['nrf52840:'+id,null,9.2,79,97.22,3.84]);
 });
+
+test('gateway CRC error wire event is independent of sensor identities',async()=>{
+    const {classifyRadioError}=await import('../../../gateways/v2/packets.mjs');
+    const message=classifyRadioError({
+        reason:'crc_failure',crcValid:false,crcPresent:true,
+        payload:Buffer.from('{"w":["cba740f6dd6b41d8",2,5,1.49,83.75,0,3.51]}'),
+        rssiDb:-110,snrDb:-8
+    },{radioDiagnostics:true});
+    const event=decodeIngress(JSON.parse(message.text));
+    assert.deepEqual(event,{kind:'serendipity',rssi:-110,snr:-8});
+    assert.deepEqual(publicEvent(event,at),{type:'serendipity',received_at:at});
+    assert(!message.text.includes('cba740f6dd6b41d8'));
+});

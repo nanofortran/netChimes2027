@@ -33,7 +33,8 @@ root-owned release. It does **not** start or enable the service. Enroll
 the gateway first. To update an installed gateway:
 
 ```sh
-git pull
+git pull --ff-only
+readlink -f /opt/netchimes-gateway/current  # record the known-good path
 sudo bash install.sh
 sudo systemctl restart netchimes-gateway.service
 ```
@@ -41,6 +42,38 @@ sudo systemctl restart netchimes-gateway.service
 Run from the gateways/v2 checkout. Upgrades preserve the existing identity,
 key, URL, radio frequency and other settings. Previous releases are kept.
 Never copy one gateway's identity to a different Pi.
+
+## Rollback an installed gateway
+
+Before updating, record the resolved current release path and keep the prior
+working build and its dependencies. The CRC installer atomically records it
+as `/opt/netchimes-gateway/previous` when selecting a new release.
+If the new build fails, use the repository checkout (or the script installed
+with the new release):
+
+```sh
+sudo bash rollback.sh                  # from gateways/v2 in the new checkout
+# or:
+sudo bash /opt/netchimes-gateway/current/rollback.sh
+sudo systemctl status netchimes-gateway.service
+sudo journalctl -u netchimes-gateway.service -n 50 --no-pager
+```
+
+The script stops the service, selects the previous root-owned release under
+the installer lock, remembers the displaced release, and starts the service.
+It makes **no changes** to the gateway UUID, key, persistent configuration or
+server/database. Do not repeat the command unless you intend to swap back.
+The current and previous directories must remain intact. If no previous
+release exists, the script refuses to change anything; use the separately
+preserved source branch to rebuild after confirming hardware compatibility.
+
+The CRC change uses the same wire protocol, so there is no database migration
+or server rollback requirement. Sensor firmware can be rolled back separately
+by reflashing the known-good v4.0 build (see sensors/v2/README.md).
+The GitHub branch `rollback/pre-mixed-crc-2027-01-01` preserves the
+pre-CRC-revision source; a Git commit revert is optional and does not itself
+change a running gateway or flashed sensor. Do not force-reset main.
+
 
 ## Service commands
 
@@ -114,6 +147,7 @@ the local config or generate a different identity just to retry.
 | --- | --- |
 | /opt/netchimes-gateway/current | Selected installed release |
 | /opt/netchimes-gateway/releases/ | Current and previous releases |
+| /opt/netchimes-gateway/previous | Saved release for rollback |
 | /opt/netchimes-gateway/current/HELP.md | This help file |
 | /var/lib/netchimes-gateway/gateway.local.json | Private identity, key and gateway settings |
 | /etc/systemd/system/netchimes-gateway.service | Service unit |
@@ -129,6 +163,30 @@ not re-enrollment. Stop the gateway before editing, preserve the UUID
 and private key, validate the configuration, and restart when ready.
 Coordinated key rotation requires a server-side digest update as well.
 A gateway ID revoked on the server cannot simply be re-enabled.
+
+## Mixed CRC reception
+
+The release uses the bundled rfm9x adapter, explicit headers and automatic
+per-packet CRC checking. Existing configurations remain valid, even with
+`enableCrcChecking: false`; the transmitter's header controls CRC presence.
+No new sensor registration or gateway enrollment is needed.
+
+After installation check `npm list rfm9x` from the selected release: it
+should resolve `2.0.0-netchimes.1`. Observe the radio counters in
+`sudo journalctl -u netchimes-gateway.service -f` (status every 60 seconds).
+Use one known CRC-free transmitter and one CRC-enabled transmitter with
+matching P2P parameters. Verify crcUnchecked and crcVerified both grow,
+both valid payloads arrive at the server, and the listener remains active.
+A failed hardware CRC increments crcFailures and generates at most one
+rate-limited serendipity event; its payload must never enter the registry.
+Do not deliberately jam or interfere with the live network to cause errors.
+Use the simulated failure regression test, or a controlled RF bench setup.
+
+Diagnostics are opt-in; if you enable `radioDiagnostics`, retain the
+existing config permissions and key. Do not post the private config.
+CRC presence and pass/fail are local counters, not additional sensor JSON
+or server database fields. Refer to the vendor README for RSSI calibration
+and the changed driver's receive/rearm behaviour.
 
 ## Initial bench test
 

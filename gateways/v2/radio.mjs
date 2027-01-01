@@ -1,4 +1,4 @@
-import { classifyReception, TokenBucket } from './packets.mjs';
+import { classifyReception, classifyRadioError, TokenBucket } from './packets.mjs';
 
 // The rfm9x API and wiring follow the previously supplied hardware adapter.
 // This component never initiates RF transmission.
@@ -28,30 +28,48 @@ export class RadioReceiver {
         this.total = new TokenBucket(20, 40, now);
         this.serendipity = new TokenBucket(1, 4, now);
         this.stats = { received: 0, sensor: 0, serendipity: 0,
+            crcVerified: 0, crcUnchecked: 0, crcFailures: 0, rxErrors: 0,
             invalidDrops: 0, rateDrops: 0, overlapDrops: 0 };
         this.handler = packet => { void this.receive(packet); };
+        this.errorHandler = packet => { void this.receive(packet, true); };
+        this.adapterErrorHandler = () => {
+            if (!this.closed) { this.stop(); this.onFatal(); }
+        };
     }
 
     async start() {
         await this.device.init(radioOptions(this.config));
         this.device.on('receive', this.handler);
+        this.device.on('receiveError', this.errorHandler);
+        this.device.on('adapterError', this.adapterErrorHandler);
         await this.device.startReceive();
     }
 
     stop() {
         this.closed = true;
         this.device.removeListener?.('receive', this.handler);
+        this.device.removeListener?.('receiveError', this.errorHandler);
+        this.device.removeListener?.('adapterError', this.adapterErrorHandler);
     }
 
-    async receive(packet) {
+    async receive(packet, radioError = false) {
         if (this.closed) return;
         this.stats.received++;
+        // Driver metadata, not user-supplied RF JSON. Fail closed if a
+        // rejected CRC somehow reaches the normal receive callback.
+        const crcFailure = packet?.reason === 'crc_failure' || packet?.crcValid === false;
+        const rejected = radioError || crcFailure || packet?.accepted === false ||
+            (packet?.crcPresent === true && packet?.crcValid !== true);
+        if (crcFailure) this.stats.crcFailures++;
+        else if (rejected) this.stats.rxErrors++;
+        else if (packet?.crcPresent === true && packet?.crcValid === true) this.stats.crcVerified++;
+        else this.stats.crcUnchecked++;
         // No additional software queue or concurrent radio rearming.
         if (this.busy) { this.stats.overlapDrops++; return; }
         this.busy = true;
         try {
             if (!this.total.take()) { this.stats.rateDrops++; return; }
-            const frame = classifyReception(packet, this.config);
+            const frame = rejected ? classifyRadioError(packet, this.config) : classifyReception(packet, this.config);
             if (frame.kind === 'drop') {
                 this.stats.invalidDrops++;
                 return;

@@ -44,10 +44,13 @@ for cmd in node npm systemctl runuser getent useradd usermod install flock; do
 done
 node -e 'if (Number(process.versions.node.split(".")[0])<22) process.exit(1)' || die 'Node.js 22 or newer must be installed system-wide (not only through nvm).'
 [[ -d /run/systemd/system ]] || die 'This machine is not running systemd.'
-for f in HELP.md README.md package.json gateway.mjs config.mjs provision.mjs enroll.mjs enrollment.mjs radio.mjs packets.mjs transport.mjs netchimes-gateway.service; do
+for f in HELP.md README.md package.json gateway.mjs config.mjs provision.mjs enroll.mjs enrollment.mjs radio.mjs packets.mjs transport.mjs rollback.sh netchimes-gateway.service; do
     [[ -f "$SOURCE/$f" && ! -L "$SOURCE/$f" ]] || die "Incomplete checkout: $f"
 done
 [[ -d "$SOURCE/test" && ! -L "$SOURCE/test" ]] || die 'Missing gateway tests.'
+for f in package.json rfm9x.js rx-status.js README.md LICENSE; do
+    [[ -f "$SOURCE/vendor/rfm9x/$f" && ! -L "$SOURCE/vendor/rfm9x/$f" ]] || die "Missing vendored driver: $f"
+done
 if ! compgen -G '/dev/spidev*' >/dev/null; then
     printf 'Warning: no SPI device found. Enable SPI in raspi-config and reboot before starting.\n' >&2
 fi
@@ -118,13 +121,17 @@ published=0
 cleanup(){
     local rc=$?
     if ((published==0)); then rm -rf -- "$stage"; fi
-    rm -f -- "$APP/.current.$$"
+    rm -f -- "$APP/.current.$$" "$APP/.previous.$$"
     if ((rc!=0)); then printf 'Installation failed; the existing gateway identity and previously selected release were not deliberately removed.\n' >&2; fi
 }
 trap cleanup EXIT
 # Only explicitly named source files, never local configs, node_modules or .git.
-for f in HELP.md README.md package.json gateway.mjs config.mjs provision.mjs enroll.mjs enrollment.mjs radio.mjs packets.mjs transport.mjs; do
+for f in HELP.md README.md package.json gateway.mjs config.mjs provision.mjs enroll.mjs enrollment.mjs radio.mjs packets.mjs transport.mjs rollback.sh; do
     install -m 0644 "$SOURCE/$f" "$stage/$f"
+done
+install -d -m 0755 "$stage/vendor/rfm9x"
+for f in package.json rfm9x.js rx-status.js README.md LICENSE; do
+    install -m 0644 "$SOURCE/vendor/rfm9x/$f" "$stage/vendor/rfm9x/$f"
 done
 if [[ -f "$SOURCE/package-lock.json" && ! -L "$SOURCE/package-lock.json" ]]; then
     install -m 0644 "$SOURCE/package-lock.json" "$stage/package-lock.json"
@@ -156,9 +163,22 @@ fi
 # Root-owned release directories and an atomic link switch. Leave any currently
 # running service alone; the administrator controls first start and restart.
 if [[ -e "$APP/current" && ! -L "$APP/current" ]]; then die 'Existing current path is not a release symlink.'; fi
+if [[ -e "$APP/previous" && ! -L "$APP/previous" ]]; then die 'Existing previous path is not a release symlink.'; fi
+prior=
+if [[ -L "$APP/current" ]]; then
+    prior="$(readlink -e -- "$APP/current")" || die 'Current release target is missing; do not discard the previous release.'
+    [[ "$(dirname -- "$prior")" == "$APP/releases" && -d "$prior" && -f "$prior/gateway.mjs" ]] || die 'Current target is not an installed release.'
+    root_dir "$prior"
+fi
 install -o root -g root -m 0644 "$SOURCE/netchimes-gateway.service" "$UNIT"
 systemctl daemon-reload
 ln -s -- "$stage" "$APP/.current.$$"
+# The preceding release (including its built native dependencies) is kept
+# untouched and recorded before publishing the new current symlink.
+if [[ -n "$prior" ]]; then
+    ln -s -- "$prior" "$APP/.previous.$$"
+    mv -Tf -- "$APP/.previous.$$" "$APP/previous"
+fi
 mv -Tf -- "$APP/.current.$$" "$APP/current"
 published=1
 printf '\nGateway installed. Identity: %s (private; do not copy between Pis).\n' "$CONFIG"
@@ -166,4 +186,5 @@ printf 'Release: %s\n' "$stage"
 printf 'The installer did not start, restart or enable the service.\n'
 printf 'First install: enroll this gateway using HELP.md, then sudo systemctl enable --now %s.service\n' "$SERVICE"
 printf 'Upgrade: after verifying configuration, sudo systemctl restart %s.service\n' "$SERVICE"
+if [[ -n "$prior" ]]; then printf 'Rollback: sudo bash %s/current/rollback.sh (or use repository copy)\n' "$APP"; fi
 printf 'Operator help: %s/current/HELP.md\n' "$APP"

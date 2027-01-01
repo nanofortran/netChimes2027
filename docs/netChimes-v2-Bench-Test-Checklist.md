@@ -427,3 +427,23 @@ sudo systemctl disable --now netchimes-admin-v2 netchimes-server-v2
 installation on real machines, physical radio, actual deployed WSS, end-to-end
 integration, sustained performance, and operational reliability remain
 untested until demonstrated. No production migration is part of this test.
+
+
+## Mixed CRC reception (gateway v0.2.1)
+
+- [ ] Confirm the gateway is using local rfm9x 2.0.0-netchimes.1.
+- [ ] Confirm the prototype Serial Monitor reports explicit header, TX CRC ON.
+- [ ] Verify that repeated wind events and a heartbeat retain the same
+  factory ID shown at startup, including after an ordinary power cycle.
+  Host-side tests exercise fresh volatile register reads and replacement
+  of corrupted temporary ID text; actual voltage faults are not simulated.
+- [ ] Send valid wind/heartbeat data from CRC-on and known CRC-free transmitters
+  using the same frequency, spreading factor and bandwidth. Confirm the
+  gateway's crcVerified and crcUnchecked counters and both server records.
+- [ ] Run the simulated receive-CRC-failure test in the gateway test suite.
+  A real CRC failure observed during ordinary bench use or a controlled
+  isolated RF test must increment crcFailures, produce rate-limited
+  serendipity, never forward bytes as a sensor packet, and not prevent the
+  next valid reception. No deliberate interference on the live network.
+- [ ] Verify the 60-second gateway status log, optional RSSI/SNR calibration,
+  and recovery after a receive error. Leave the new sensor CRC enabled.

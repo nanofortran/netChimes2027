@@ -8,9 +8,18 @@ export const MAX_RADIO_BYTES = 255;
 // Never accept a diagnostics array supplied by a sensor.
 function metrics(packet, enable) {
     if (!enable) return undefined;
-    const rssi = Number.isFinite(packet?.rssi) ? packet.rssi : null;
-    const snr = Number.isFinite(packet?.snr) ? packet.snr : null;
+    const rssi = Number.isFinite(packet?.rssiDb) ? packet.rssiDb :
+        Number.isFinite(packet?.rssi) ? packet.rssi : null;
+    const snr = Number.isFinite(packet?.snrDb) ? packet.snrDb :
+        Number.isFinite(packet?.snr) ? packet.snr : null;
     return rssi === null && snr === null ? undefined : [rssi, snr];
+}
+
+// Only called for a trusted hardware receive-error notification (never for
+// JSON contents). Do not parse or forward a payload attached by a driver.
+export function classifyRadioError(packet, {radioDiagnostics=false}={}) {
+    const r = metrics(packet, radioDiagnostics);
+    return {kind:'serendipity', text:JSON.stringify(r?{s:1,r}:{s:1})};
 }
 
 export function classifyReception(packet, { radioDiagnostics = false } = {}) {

@@ -16,6 +16,8 @@ const settings={serverUrl:'wss://gateway.example.invalid',frequencyMhz:915};
 test('credentials are unique, persistent, restricted and never overwritten', t => {
     const dir=tmp(t), file=join(dir,'one.json');
     const a=createConfig(file,settings), b=createConfig(join(dir,'two.json'),settings);
+    assert.equal(a.enableCrcChecking,true);
+    assert.equal(validateConfig({...a,enableCrcChecking:false}).enableCrcChecking,false);
     assert.notEqual(a.gatewayId,b.gatewayId);
     assert.notEqual(a.gatewayKey,b.gatewayKey);
     assert.match(a.gatewayKey,/^[a-f0-9]{64}$/);

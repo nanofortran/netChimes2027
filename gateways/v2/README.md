@@ -1,14 +1,14 @@
-# netChimes gateway v2 — v0.2.0
+# netChimes gateway v2 — v0.2.1
 
 Receive-only LoRa-to-WebSocket gateway for Raspberry Pi / Orange Pi,
 implemented against [netChimes Protocol v2.0 Draft 0.3](../../docs/netChimes-Protocol-v2.0-Draft-0.3.md).
 The [legacy gateway](../legacy/) remains unchanged.
 
 **Status:** implementation and dependency-free simulated tests pass.
-Actual rfm9x hardware, the installed ws package, TLS handshake and a v2
-server have not been integration-tested. The existing public endpoint
-is not presumed to support v2 yet. Do not replace a working legacy
-gateway until the new server and gateway have been tested together.
+The mixed-CRC receive path has host-side register and gateway simulation
+tests. Native driver build, physical LoRa reception, rearming and RSSI
+calibration still require a bench test on the target board. Do not replace
+a working gateway until the new release has been tested.
 
 ## Responsibilities
 
@@ -18,7 +18,8 @@ gateway until the new server and gateway have been tested together.
   sensor-heartbeat generation.
 - Use authenticated WSS with the `netchimes.v2` subprotocol. The
   gateway ID and bearer key are sent only in the upgrade headers.
-- Generate `{"s":1}` from undecodable radio payloads, not network errors.
+- Generate `{"s":1}` from CRC-failed/invalid radio receptions or undecodable
+  radio payloads, never from SPI/GPIO faults or network errors.
   Drop RF packets containing a reserved gateway `s` or control key.
 - Forward unsupported but parseable sensor objects to the server for
   diagnosis. The server remains responsible for complete schema,
@@ -148,8 +149,9 @@ Do not delete the private configuration when stopping.
 From the same checkout:
 
 ```sh
-git pull
+git pull --ff-only
 cd gateways/v2
+readlink -f /opt/netchimes-gateway/current  # retain the known-good path
 sudo bash install.sh
 sudo systemctl restart netchimes-gateway.service
 ```
@@ -160,8 +162,10 @@ Reinstallation with no flags keeps the identity, key, URL, frequency and
 other settings unchanged. The installer builds and tests a fresh release
 before switching the `current` symlink; it does not interrupt a running
 process. Restart explicitly only when ready. Previous release directories
-are retained for manual rollback and may be removed after a verified
-upgrade (never remove the selected release or the private state directory).
+are retained for rollback. The new installer records the previously
+selected release at `/opt/netchimes-gateway/previous`. To switch back, see
+[operator help](HELP.md#rollback-an-installed-gateway). Never remove the
+current or previous release, or the private state directory.
 If a manual/legacy gateway was separately provisioned, the installer does
 not automatically import that identity: coordinate migration before
 creating a new one. Never copy the same identity to multiple Pis.
@@ -182,11 +186,12 @@ npm install
 npm test
 ```
 
-The package uses ws 8.x (8.18 or newer) and the rfm9x package/API
-already used by the original gateway. The exact deployed rfm9x version
-is not yet known; the manifest leaves it unpinned. Verify the installed
-version and native hardware build on the target board, and retain the
-generated lockfile once a compatible installation is established.
+The package uses ws 8.x (8.18 or newer) and a local, MIT-licensed
+receive-side adaptation of rfm9x 2.0.0 in [vendor/rfm9x](vendor/rfm9x).
+The installer copies the vendor package and tests into the release; npm
+resolves this local package, not an arbitrary upstream rfm9x version.
+Verify the native dependencies and retain the generated lockfile once
+a compatible installation is established.
 
 The tests run without installing either dependency, because fake radio
 and socket objects are injected. No Wi-Fi passwords, server endpoint,
@@ -272,17 +277,41 @@ continues while the network is disconnected.
 
 ## Radio
 
-The init settings are derived from the supplied legacy gateway. Frequency
-is explicitly provisioned; CRC checking defaults to false for compatibility
-with old sensors. Review radio frequency, wiring, packet configuration and
-CRC behavior on the actual hardware before changing them. There is no
-radio transmission in this application.
+The gateway receives both CRC-enabled and CRC-free LoRa P2P packets on
+the same frequency, bandwidth and spreading factor. It explicitly uses
+variable-length headers at SF7 (SF6 cannot use this mode). The header
+indicates whether the payload has a CRC; the SX127x uses that information
+rather than requiring an identical local CRC setting on the receiver.
 
-The config file also holds `radioDiagnostics: false`. If the installed
-rfm9x driver is verified to expose numeric `packet.rssi` (dBm) and
-`packet.snr` (dB), enable this locally to append the optional diagnostics
-array. Missing metrics become null; omit the array if neither is available.
-The driver API and units have not yet been verified on hardware.
+| Reception | Action |
+| --- | --- |
+| Valid header, no payload CRC | Forward normally; count crcUnchecked |
+| Valid header, CRC present and valid | Forward normally; count crcVerified |
+| CRC failure | Discard payload entirely; count crcFailures; generate rate-limited serendipity |
+| Other invalid completed RF reception | Count rxErrors; generate rate-limited serendipity |
+| Adapter SPI/GPIO fault | Fatal/restart, never serendipity |
+
+The driver snapshots the IRQ and CRC-present bits before clearing IRQs and
+reads the FIFO from the received packet's actual address. The gateway
+rearms after success, rejection or rate limiting. No radio transmission,
+acknowledgement, firmware-version change or JSON checksum field is added.
+No-CRC traffic retains its historical corruption risk.
+
+The legacy config property `enableCrcChecking` is still accepted (existing
+false values remain valid); fresh configuration sets it true. In explicit
+header receive mode neither value disables checking CRC-bearing packets
+nor rejects CRC-free packets. No re-provisioning is needed. CRC status is
+local trusted driver metadata, logged as counters, not an RF JSON field.
+The gateway's once-per-minute status reports `crcVerified`, `crcUnchecked`,
+`crcFailures`, and `rxErrors`; the existing 1/sec, burst 4 serendipity limit
+applies across all failure types. The server receives the existing
+`{"s":1}` event, optionally with radio metrics, not a fictitious sensor.
+
+`radioDiagnostics` remains opt-in (false by default). When enabled, the
+gateway uses the driver's numeric `rssiDb` and `snrDb` fields, with the
+SX127x nominal band-dependent RSSI offsets and signed SNR. Missing metrics
+become null; omit the array when neither is available. Verify the board's
+absolute RSSI calibration on hardware. Do not trust sensor-supplied metrics.
 
 ## Messages
 
@@ -332,7 +361,9 @@ receive rearming. Tests use Node's built-in test runner.
 
 Still to validate on the target Pi and a staged v2 server:
 
-1. Dependency versions and hardware init, reception and rearm.
+1. Dependency versions, native hardware init, interleaved CRC-free/CRC-valid
+   reception, CRC-failure serendipity and rearm. Verify that the local package
+   reports rfm9x@2.0.0-netchimes.1.
 2. Actual authenticated WSS upgrade; wrong/expired certificate,
    wrong subprotocol, invalid/revoked key and redirect rejection.
 3. Server ping/pong, reconnect, no offline replay and active revocation.

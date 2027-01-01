@@ -1,6 +1,6 @@
 {
   "name": "netchimes-gateway-v2",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "type": "module",
   "engines": {
@@ -13,7 +13,7 @@
     "enroll": "node enroll.mjs"
   },
   "dependencies": {
-    "rfm9x": "*",
+    "rfm9x": "file:vendor/rfm9x",
     "ws": "^8.18.0"
   }
 }

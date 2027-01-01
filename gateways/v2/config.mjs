@@ -56,7 +56,7 @@ export function createConfig(file, { serverUrl, frequencyMhz }) {
     const config = validateConfig({
         serverUrl, frequencyMhz, gatewayId: randomUUID(),
         gatewayKey: randomBytes(32).toString('hex'),
-        enableCrcChecking: false, radioDiagnostics: false
+        enableCrcChecking: true, radioDiagnostics: false
     });
     // Exclusive creation protects an existing persistent identity.
     // Never overwrite, even if a previous interrupted write needs recovery.

@@ -12,6 +12,13 @@ inline void hardwareId(char (&out)[17], uint32_t low, uint32_t high) {
     snprintf(out, sizeof(out), "%08lx%08lx",
              (unsigned long)high, (unsigned long)low);
 }
+// CMSIS FICR DEVICEID is a pair of volatile, factory-programmed words.
+// Explicit volatile reads ensure this helper never reuses a cached ID.
+inline void hardwareIdFromRegisters(char (&out)[17], const volatile uint32_t (&deviceId)[2]) {
+    const uint32_t low = deviceId[0];
+    const uint32_t high = deviceId[1];
+    hardwareId(out, low, high);
+}
 inline uint8_t switchNumber(uint8_t pin) {
     return pin < 6 ? pin + 1 : 0;
 }
